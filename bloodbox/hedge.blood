@@ -1,0 +1,244 @@
+/// Who is near whom: a tree of boxes that is mended while things move and planted anew only now and then, and a set of pairs.
+namespace bloodbox
+
+@derive(Copy)
+priv struct Twig { low: V3, first: u32, high: V3, item: u32 }
+/// Boxes by number. Those added since it was last planted wait in `fresh`, and are looked at one by one.
+pub struct Hedge { priv twigs: Vec<Twig>, priv up: Vec<u32>, priv leaf: Vec<u32>, priv low: Vec<V3>, priv high: Vec<V3>, priv items: Vec<u32>, priv place: Vec<u32>, priv fresh: Vec<u32>, priv loose: u64, priv worn: u64, priv gone: u64 }
+pub fn Hedge.new() -> Hedge { Hedge { twigs: [], up: [], leaf: [], low: [], high: [], items: [], place: [], fresh: [], loose: 0, worn: 0, gone: 0 } }
+
+pub fn Hedge.add(mut h: Hedge, k: u32, low: V3, high: V3) {
+    let i = k.to_u64()
+    if h.place.len() <= i {
+        h.place.reserve(i + 1 - h.place.len())
+        h.leaf.reserve(i + 1 - h.leaf.len())
+        h.low.reserve(i + 1 - h.low.len())
+        h.high.reserve(i + 1 - h.high.len())
+        while h.place.len() <= i {
+            h.place.push(NONE)
+            h.leaf.push(NONE)
+            h.low.push(low)
+            h.high.push(high)
+        }
+    }
+    h.place[i] = h.items.len().to_u32()
+    h.items.push(k)
+    h.leaf[i] = NONE
+    h.low[i] = low
+    h.high[i] = high
+    h.fresh.push(k)
+}
+pub fn Hedge.remove(mut h: Hedge, k: u32) {
+    let i = k.to_u64()
+    let at = h.place[i].to_u64()
+    let _ = h.items.swap_remove(at) ?? 0
+    if at < h.items.len() { h.place[h.items[at].to_u64()] = at.to_u32() }
+    h.place[i] = NONE
+    if h.leaf[i] == NONE {
+        for n in 0..h.fresh.len() { if h.fresh[n] == k {
+            let _ = h.fresh.swap_remove(n) ?? 0
+            return
+        } }
+        return
+    }
+    // a box that nothing can be in
+    let t = h.leaf[i].to_u64()
+    h.twigs[t].low = v3(1.0e30, 1.0e30, 1.0e30)
+    h.twigs[t].high = v3(-1.0e30, -1.0e30, -1.0e30)
+    h.twigs[t].item = NONE
+    h.leaf[i] = NONE
+    h.gone += 1
+}
+pub fn Hedge.moved(mut h: Hedge, k: u32, low: V3, high: V3) {
+    let i = k.to_u64()
+    h.low[i] = low
+    h.high[i] = high
+    if h.leaf[i] == NONE { return }
+    let t = h.leaf[i].to_u64()
+    h.twigs[t].low = low
+    h.twigs[t].high = high
+    h.loose += 1
+}
+/// Before it is asked anything.
+pub fn Hedge.ready(mut h: Hedge) {
+    if h.fresh.len() > 32 || h.gone * 4 > h.items.len() + 64 || h.worn > h.items.len() * 6 + 64 { h.plant() } else if h.loose > 0 {
+        h.worn += h.loose
+        h.loose = 0
+        h.mend()
+    }
+}
+/// Every box round those below it: they come after it, so from the end to the beginning.
+priv fn Hedge.mend(mut h: Hedge) {
+    let i = h.twigs.len()
+    while i > 0 {
+        i -= 1
+        let f = h.twigs[i].first
+        if f == NONE { continue }
+        let (a, b) = (h.twigs[f.to_u64()], h.twigs[f.to_u64() + 1])
+        h.twigs[i].low = v3(std.f32.min(a.low.x, b.low.x), std.f32.min(a.low.y, b.low.y), std.f32.min(a.low.z, b.low.z))
+        h.twigs[i].high = v3(std.f32.max(a.high.x, b.high.x), std.f32.max(a.high.y, b.high.y), std.f32.max(a.high.z, b.high.z))
+    }
+}
+priv fn Hedge.plant(mut h: Hedge) {
+    h.twigs.clear()
+    h.fresh.clear()
+    h.loose = 0
+    h.worn = 0
+    h.gone = 0
+    let n = h.items.len()
+    if n == 0 { return }
+    h.twigs.reserve(n * 2)
+    // the middle of each, twice over, beside its number
+    let mids: Vec<(V3, u32)> = Vec.with_capacity<(V3, u32)>(n)
+    for k in h.items { mids.push((h.low[k.to_u64()].add(h.high[k.to_u64()]), k)) }
+    let none = v3(0.0, 0.0, 0.0)
+    h.twigs.push(Twig { low: none, high: none, first: NONE, item: NONE })
+    let todo: Vec<[u32; 4]> = [[0, 0, n.to_u32(), 0]]
+    while todo.len() > 0 {
+        let job = todo.pop() ?? [0; 4]
+        let (t, from, to) = (job[0].to_u64(), job[1].to_u64(), job[2].to_u64())
+        if to - from == 1 {
+            let k = mids[from].1
+            h.twigs[t] = Twig { low: h.low[k.to_u64()], high: h.high[k.to_u64()], first: NONE, item: k }
+            h.leaf[k.to_u64()] = t.to_u32()
+            continue
+        }
+        let (low, high) = (mids[from].0, mids[from].0)
+        for i in from + 1..to {
+            let m = mids[i].0
+            low = v3(std.f32.min(low.x, m.x), std.f32.min(low.y, m.y), std.f32.min(low.z, m.z))
+            high = v3(std.f32.max(high.x, m.x), std.f32.max(high.y, m.y), std.f32.max(high.z, m.z))
+        }
+        let size = high.sub(low)
+        let axis = if size.x >= size.y && size.x >= size.z { 0u32 } else if size.y >= size.z { 1 } else { 2 }
+        let cut = (if axis == 0 { low.x + high.x } else if axis == 1 { low.y + high.y } else { low.z + high.z }) * 0.5
+        let i = from
+        let j = to
+        while i < j {
+            let m = mids[i].0
+            if (if axis == 0 { m.x } else if axis == 1 { m.y } else { m.z }) < cut { i += 1 } else {
+                j -= 1
+                let q = mids[i]
+                mids[i] = mids[j]
+                mids[j] = q
+            }
+        }
+        // all in one place, or going too deep: halves
+        if i == from || i == to || job[3] > 40 { i = (from + to) / 2 }
+        let f = h.twigs.len().to_u32()
+        h.twigs[t].first = f
+        h.twigs.push(Twig { low: none, high: none, first: NONE, item: NONE })
+        h.twigs.push(Twig { low: none, high: none, first: NONE, item: NONE })
+        todo.push([f, from.to_u32(), i.to_u32(), job[3] + 1])
+        todo.push([f + 1, i.to_u32(), to.to_u32(), job[3] + 1])
+    }
+    h.mend()
+}
+@inline
+priv fn apart(a: V3, b: V3, c: V3, d: V3) -> bool { a.x > d.x || c.x > b.x || a.y > d.y || c.y > b.y || a.z > d.z || c.z > b.z }
+/// Adds the numbers of all boxes that reach into this one.
+pub fn Hedge.find(h: Hedge, low: V3, high: V3, mut out: Vec<u32>) {
+    for k in h.fresh { if !apart(low, high, h.low[k.to_u64()], h.high[k.to_u64()]) { out.push(k) } }
+    if h.twigs.len() == 0 { return }
+    let todo: [u32; 96] = [0; 96]
+    let n: u64 = 1
+    while n > 0 {
+        n -= 1
+        let t = h.twigs[todo[n].to_u64()]
+        if apart(low, high, t.low, t.high) { continue }
+        if t.first == NONE {
+            if t.item != NONE { out.push(t.item) }
+            continue
+        }
+        todo[n] = t.first
+        todo[n + 1] = t.first + 1
+        n += 2
+    }
+}
+/// The same for all that a line goes through.
+pub fn Hedge.along(h: Hedge, from: V3, way: V3, far: f32, mut out: Vec<u32>) {
+    let one = v3(1.0 / (if way.x.abs() < 1.0e-12 { 1.0e-12 } else { way.x }), 1.0 / (if way.y.abs() < 1.0e-12 { 1.0e-12 } else { way.y }), 1.0 / (if way.z.abs() < 1.0e-12 { 1.0e-12 } else { way.z }))
+    for k in h.fresh { if threads(h.low[k.to_u64()], h.high[k.to_u64()], from, one, far) { out.push(k) } }
+    if h.twigs.len() == 0 { return }
+    let todo: [u32; 96] = [0; 96]
+    let n: u64 = 1
+    while n > 0 {
+        n -= 1
+        let t = h.twigs[todo[n].to_u64()]
+        if t.item == NONE && t.first == NONE { continue }
+        if !threads(t.low, t.high, from, one, far) { continue }
+        if t.first == NONE {
+            out.push(t.item)
+            continue
+        }
+        todo[n] = t.first
+        todo[n + 1] = t.first + 1
+        n += 2
+    }
+}
+@inline
+priv fn threads(low: V3, high: V3, from: V3, one: V3, far: f32) -> bool {
+    let (a, b) = ((low.x - from.x) * one.x, (high.x - from.x) * one.x)
+    let (c, d) = ((low.y - from.y) * one.y, (high.y - from.y) * one.y)
+    let (e, f) = ((low.z - from.z) * one.z, (high.z - from.z) * one.z)
+    let into = std.f32.max(std.f32.max(std.f32.min(a, b), std.f32.min(c, d)), std.f32.max(std.f32.min(e, f), 0.0))
+    let out = std.f32.min(std.f32.min(std.f32.max(a, b), std.f32.max(c, d)), std.f32.min(std.f32.max(e, f), far))
+    into <= out
+}
+
+/// A set of pairs of numbers, each pair as one number that is not 0.
+pub struct PairSet { priv keys: Vec<u64>, priv count: u64 }
+pub fn PairSet.new() -> PairSet { PairSet { keys: Vec.filled(1024, 0), count: 0 } }
+@inline
+priv fn mixed_up(k: u64) -> u64 {
+    let x = (k ^ (k >> 32)).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    x ^ (x >> 29)
+}
+pub fn PairSet.has(s: PairSet, k: u64) -> bool {
+    let mask = s.keys.len() - 1
+    let i = mixed_up(k) & mask
+    while s.keys[i] != 0 {
+        if s.keys[i] == k { return true }
+        i = (i + 1) & mask
+    }
+    false
+}
+/// Whether it was not there yet.
+pub fn PairSet.put(mut s: PairSet, k: u64) -> bool {
+    let mask = s.keys.len() - 1
+    let i = mixed_up(k) & mask
+    while s.keys[i] != 0 {
+        if s.keys[i] == k { return false }
+        i = (i + 1) & mask
+    }
+    s.keys[i] = k
+    s.count += 1
+    if s.count * 2 > s.keys.len() {
+        let old = std.mem.replace(mut s.keys, Vec.filled(s.keys.len() * 4, 0))
+        s.count = 0
+        for q in old { if q != 0 { let _ = s.put(q) } }
+    }
+    true
+}
+pub fn PairSet.take(mut s: PairSet, k: u64) {
+    let mask = s.keys.len() - 1
+    let i = mixed_up(k) & mask
+    while s.keys[i] != k {
+        if s.keys[i] == 0 { return }
+        i = (i + 1) & mask
+    }
+    s.count -= 1
+    // closes the gap with those that would be looked for through it
+    let j = i
+    while true {
+        s.keys[i] = 0
+        while true {
+            j = (j + 1) & mask
+            if s.keys[j] == 0 { return }
+            let home = mixed_up(s.keys[j]) & mask
+            if ((j + s.keys.len() - home) & mask) >= ((j + s.keys.len() - i) & mask) { break }
+        }
+        s.keys[i] = s.keys[j]
+        i = j
+    }
+}

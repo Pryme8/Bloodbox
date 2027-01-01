@@ -1,0 +1,65 @@
+/// Ways, turns and poses. x right, y up, z forward.
+namespace bloodbox
+
+@derive(Copy)
+pub struct V3 { pub x: f32, pub y: f32, pub z: f32 }
+
+@inline
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x, y, z } }
+@inline
+pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+@inline
+pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+@inline
+pub fn V3.mul(a: V3, s: f32) -> V3 { v3(a.x * s, a.y * s, a.z * s) }
+@inline
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+@inline
+pub fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+@inline
+pub fn V3.size(a: V3) -> f32 { a.dot(a).sqrt() }
+@inline
+pub fn V3.unit(a: V3) -> V3 { a.mul(1.0 / a.size()) }
+
+/// A turn (quaternion).
+@derive(Copy)
+pub struct Turn { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
+pub const NO_TURN: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+
+/// A turn about the upright axis, to the right.
+@inline
+pub fn yaw(a: f32) -> Turn {
+    let (s, c) = std.f32.sin_cos(a * 0.5)
+    Turn { x: 0.0, y: s, z: 0.0, w: c }
+}
+@inline
+pub fn Turn.rot(q: Turn, p: V3) -> V3 {
+    let u = v3(q.x, q.y, q.z)
+    let t = u.cross(p).mul(2.0)
+    p.add(t.mul(q.w)).add(u.cross(t))
+}
+
+/// Where something is and how it is turned.
+@derive(Copy)
+pub struct Pose { pub turn: Turn, pub at: V3 }
+pub const NONE: u32 = 0xffff_ffff
+
+/// First b, then a.
+@inline
+pub fn Turn.after(a: Turn, b: Turn) -> Turn {
+    Turn {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    }
+}
+@inline
+pub fn Turn.back(q: Turn) -> Turn { Turn { x: 0.0 - q.x, y: 0.0 - q.y, z: 0.0 - q.z, w: q.w } }
+/// A turn about any axis one long.
+pub fn about(axis: V3, a: f32) -> Turn {
+    let (s, c) = std.f32.sin_cos(a * 0.5)
+    Turn { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: c }
+}
+@inline
+pub fn Pose.after(a: Pose, b: Pose) -> Pose { Pose { turn: a.turn.after(b.turn), at: a.at.add(a.turn.rot(b.at)) } }

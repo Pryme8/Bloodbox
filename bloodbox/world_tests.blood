@@ -1,0 +1,153 @@
+namespace bloodbox
+
+fn floor() -> World {
+    let w = World.new()
+    let _ = w.add(Solid.fixed(v3(0.0, -1.0, 0.0), .Box, v3(50.0, 1.0, 50.0)))
+    w
+}
+fn run(mut w: World, seconds: f32) { for _ in 0..(seconds * 60.0).to_u64() { w.step(1.0 / 60.0) } }
+
+test "every form falls as fast as things fall and comes to rest on the floor" {
+    for (form, half, height) in [(Form.Box, v3(0.5, 0.3, 0.4), 0.3f32), (Form.Ball, v3(0.5, 0.5, 0.5), 0.5), (Form.Rod, v3(0.2, 0.5, 0.2), 0.7)] {
+        let w = floor()
+        let b = w.add(Solid.loose(v3(0.0, 5.0 + height, 0.0), form, half, 10.0))
+        run(mut w, 0.5)
+        assert (w.place(b).at.y - (5.0 + height - 0.5 * 9.81 * 0.25)).abs() < 0.06
+        run(mut w, 4.0)
+        assert w.asleep(b) && (w.place(b).at.y - height).abs() < 0.02
+    }
+}
+
+test "a tower of ten stays up, sleeps, and wakes as one" {
+    let w = floor()
+    let all: Vec<u32> = []
+    for i in 0u64..10 { all.push(w.add(Solid.loose(v3(0.0, 0.5 + i.to_f32(), 0.0), .Box, v3(0.5, 0.5, 0.5), 20.0))) }
+    for _ in 0u64..12 {
+        run(mut w, 0.25)
+    }
+    for i in 0u64..10 {
+        let p = w.place(all[i]).at
+        assert w.asleep(all[i]) && p.x.abs() < 0.02 && p.z.abs() < 0.02 && (p.y - 0.5 - i.to_f32()).abs() < 0.08
+    }
+    assert w.awake.len() == 0 && w.active.len() == 0
+    w.strike(all[9], w.place(all[9]).at, v3(200.0, 0.0, 0.0))
+    for b in all { assert !w.asleep(b) }
+    run(mut w, 4.0)
+    assert w.place(all[9]).at.y < 1.0 && (w.place(all[4]).at.y - 4.5).abs() < 0.05
+}
+
+test "a slope holds what grips and lets go of what does not" {
+    for (grip, holds) in [(0.7f32, true), (0.4, false)] {
+        let w = World.new()
+        let tilt = about(v3(0.0, 0.0, 1.0), 0.5236)
+        let _ = w.add(Solid { turn: tilt, grip, ..Solid.fixed(v3(0.0, 0.0, 0.0), .Box, v3(40.0, 0.5, 5.0)) })
+        let b = w.add(Solid { turn: tilt, grip, ..Solid.loose(tilt.rot(v3(0.0, 1.0, 0.0)), .Box, v3(0.5, 0.5, 0.5), 10.0) })
+        let from = w.place(b).at
+        run(mut w, 1.0)
+        let went = w.place(b).at.sub(from).size()
+        // tan 30 degrees is 0.577
+        if holds { assert went < 0.02 } else {
+            let should = 0.5 * 9.81 * (0.5 - grip * 0.866)
+            assert (went - should).abs() < 0.06
+        }
+    }
+}
+
+test "what springs comes back, and blows are told" {
+    let w = floor()
+    let b = w.add(Solid { spring: 0.8, ..Solid.loose(v3(0.0, 4.5, 0.0), .Ball, v3(0.5, 0.5, 0.5), 1.0) })
+    let (told, low, top) = (0u64, false, 0.0f32)
+    for _ in 0u64..90 {
+        w.step(1.0 / 60.0)
+        for h in w.blows {
+            told += 1
+            low = true
+            assert h.speed > 8.0 && h.speed < 9.5
+        }
+        if low { top = std.f32.max(top, w.place(b).at.y) }
+    }
+    assert told == 1 && (top - (0.5 + 4.0 * 0.64)).abs() < 0.25
+}
+
+test "a heavy thing on a chain hangs, and the chain stays whole" {
+    let w = World.new()
+    let ball = w.add(Solid.loose(v3(3.0, 5.0, 0.0), .Ball, v3(0.5, 0.5, 0.5), 300.0))
+    let _ = w.chain(0, v3(0.0, 5.0, 0.0), ball, v3(2.5, 5.0, 0.0), 12, 0.03, 0.8)
+    let worst: f32 = 0.0
+    for _ in 0u64..600 {
+        w.step(1.0 / 60.0)
+        for j in 0..w.joints.len() - 1 {
+            let (a, b) = w.ends(j)
+            worst = std.f32.max(worst, a.sub(b).size())
+        }
+    }
+    assert worst < 0.06 && w.place(ball).at.y < 4.0 && w.place(ball).at.y > 1.8
+}
+
+test "a hinge turns only so far, and a driven one turns on" {
+    let w = World.new()
+    let door = w.add(Solid.loose(v3(0.6, 0.0, 0.0), .Box, v3(0.6, 1.0, 0.04), 25.0))
+    let j = w.hinge(0, door, v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), -1.0, 1.0)
+    w.strike(door, v3(1.2, 0.0, 0.0), v3(0.0, 0.0, -80.0))
+    let (low, high) = (0.0f32, 0.0f32)
+    for _ in 0u64..240 {
+        w.step(1.0 / 60.0)
+        low = std.f32.min(low, w.angle(j))
+        high = std.f32.max(high, w.angle(j))
+    }
+    assert high > 0.95 && high < 1.06 && low > -1.06
+    let wheel = w.add(Solid.loose(v3(0.0, 9.0, 0.0), .Box, v3(1.0, 1.0, 0.05), 40.0))
+    let k = w.hinge(0, wheel, v3(0.0, 9.0, 0.0), v3(0.0, 0.0, 1.0), -1.0e9, 1.0e9)
+    w.joints[k].drive = 2.0
+    w.joints[k].force = 400.0
+    run(mut w, 2.0)
+    assert (w.spin(wheel).z - 2.0).abs() < 0.02 && w.place(wheel).at.sub(v3(0.0, 9.0, 0.0)).size() < 0.01
+}
+
+test "a rope tears when it must carry too much" {
+    for (weight, tears) in [(50.0f32, false), (200.0, true)] {
+        let w = World.new()
+        let b = w.add(Solid.loose(v3(0.0, 0.0, 0.0), .Box, v3(0.5, 0.5, 0.5), weight))
+        let j = w.rope(0, v3(0.0, 2.0, 0.0), b, v3(0.0, 0.5, 0.0), 1.0)
+        w.joints[j].breaks = 1000.0
+        run(mut w, 1.0)
+        assert w.joints[j].broken == tears && (w.place(b).at.y < -1.0) == tears
+    }
+}
+
+test "a line finds the nearest thing" {
+    let w = floor()
+    let b = w.add(Solid.loose(v3(0.0, 2.0, 0.0), .Ball, v3(0.5, 0.5, 0.5), 1.0))
+    let c = w.add(Solid.loose(v3(3.0, 2.0, 0.0), .Rod, v3(0.25, 1.0, 0.25), 1.0))
+    let down = v3(0.0, -1.0, 0.0)
+    let m = w.first(v3(0.0, 10.0, 0.0), down, 100.0, 0xffff_ffff)
+    assert m is .Some(h) && h.body == b && (h.far - 7.5).abs() < 0.001 && h.out.y > 0.999
+    let m = w.first(v3(3.0, 10.0, 0.0), down, 100.0, 0xffff_ffff)
+    assert m is .Some(h) && h.body == c && (h.far - 6.75).abs() < 0.001
+    let m = w.first(v3(9.0, 10.0, 0.0), down, 100.0, 0xffff_ffff)
+    assert m is .Some(h) && h.body == 1 && (h.far - 10.0).abs() < 0.001
+    assert w.first(v3(9.0, 10.0, 0.0), down, 5.0, 0xffff_ffff) is .None
+}
+
+test "a lift carries what stands on it" {
+    let w = floor()
+    let lift = w.add(Solid.fixed(v3(0.0, 0.5, 0.0), .Box, v3(1.0, 0.1, 1.0)))
+    let b = w.add(Solid.loose(v3(0.0, 1.1, 0.0), .Box, v3(0.5, 0.5, 0.5), 20.0))
+    run(mut w, 2.0)
+    assert w.asleep(b)
+    for i in 1u64..121 { w.carry(lift, v3(0.0, 0.5 + i.to_f32() / 60.0, 0.0), NO_TURN, 1.0 / 60.0) 
+        w.step(1.0 / 60.0) }
+    assert (w.place(lift).at.y - 2.5).abs() < 0.01 && (w.place(b).at.y - 3.1).abs() < 0.05
+}
+
+test "what is taken away wakes what stood on it, and numbers are used again" {
+    let w = floor()
+    let low = w.add(Solid.loose(v3(0.0, 0.5, 0.0), .Box, v3(0.5, 0.5, 0.5), 20.0))
+    let top = w.add(Solid.loose(v3(0.0, 1.5, 0.0), .Box, v3(0.5, 0.5, 0.5), 20.0))
+    run(mut w, 2.0)
+    assert w.asleep(top)
+    w.remove(low)
+    run(mut w, 2.0)
+    assert (w.place(top).at.y - 0.5).abs() < 0.02 && w.count == 2
+    assert w.add(Solid.loose(v3(5.0, 0.5, 0.0), .Box, v3(0.5, 0.5, 0.5), 20.0)) == low
+}

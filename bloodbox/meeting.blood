@@ -1,0 +1,351 @@
+/// Where two shapes touch: boxes by the axis on which they are least deep in each other (Gottschalk and others, 1996) and one face cut to the other, balls and rods by the nearest places of two lines.
+namespace bloodbox
+
+/// out: from the first shape to the second. on_a, on_b: on either surface. gap: below 0 where they are in each other. id: says from one picture to the next that it is the same place.
+pub struct Meeting { pub n: u32, pub out: V3, pub on_a: [V3; 8], pub on_b: [V3; 8], pub id: [u32; 8], pub gap: [f32; 8] }
+
+@inline
+priv fn part_of(v: V3, i: u64) -> f32 { if i == 0 { v.x } else if i == 1 { v.y } else { v.z } }
+@inline
+priv fn along_way(i: u64, s: f32) -> V3 { if i == 0 { v3(s, 0.0, 0.0) } else if i == 1 { v3(0.0, s, 0.0) } else { v3(0.0, 0.0, s) } }
+@inline
+priv fn sign_of(v: f32) -> f32 { if v < 0.0 { -1.0 } else { 1.0 } }
+
+priv fn Meeting.add(mut m: Meeting, a: V3, b: V3, gap: f32, id: u32) {
+    if m.n >= 8 { return }
+    let i = m.n.to_u64()
+    m.on_a[i] = a
+    m.on_b[i] = b
+    m.gap[i] = gap
+    m.id[i] = id
+    m.n += 1
+}
+/// Both shapes in one space. Of a box and something round the box must be the first. reach: how far apart they may be.
+pub fn Meeting.find(mut m: Meeting, fa: Form, a: Pose, ha: V3, fb: Form, b: Pose, hb: V3, reach: f32) {
+    let back = a.turn.back()
+    let p = Pose { turn: back.after(b.turn), at: back.rot(b.at.sub(a.at)) }
+    if fa == .Box {
+        if fb == .Box { m.boxes(ha, p, hb, reach) } else { m.rod_on_box(ha, p, if fb == .Ball { 0.0 } else { hb.y }, hb.x, reach) }
+    } else { m.rods(if fa == .Ball { 0.0 } else { ha.y }, ha.x, p, if fb == .Ball { 0.0 } else { hb.y }, hb.x, reach) }
+    m.out = a.turn.rot(m.out)
+    for i in 0..m.n.to_u64() {
+        m.on_a[i] = a.turn.rot(m.on_a[i]).add(a.at)
+        m.on_b[i] = a.turn.rot(m.on_b[i]).add(a.at)
+    }
+}
+
+priv fn Meeting.boxes(mut m: Meeting, ha: V3, b: Pose, hb: V3, reach: f32) {
+    let way = [b.turn.rot(v3(1.0, 0.0, 0.0)), b.turn.rot(v3(0.0, 1.0, 0.0)), b.turn.rot(v3(0.0, 0.0, 1.0))]
+    let p = b.at
+    let (x, y, z) = (way[0], way[1], way[2])
+    // faces of a
+    let sa = [p.x.abs() - ha.x - hb.x * x.x.abs() - hb.y * y.x.abs() - hb.z * z.x.abs(), p.y.abs() - ha.y - hb.x * x.y.abs() - hb.y * y.y.abs() - hb.z * z.y.abs(), p.z.abs() - ha.z - hb.x * x.z.abs() - hb.y * y.z.abs() - hb.z * z.z.abs()]
+    let i: u64 = if sa[0] >= sa[1] && sa[0] >= sa[2] { 0 } else if sa[1] >= sa[2] { 1 } else { 2 }
+    if sa[i] > reach { return }
+    let d = [p.dot(x), p.dot(y), p.dot(z)]
+    let sb = [d[0].abs() - hb.x - ha.x * x.x.abs() - ha.y * x.y.abs() - ha.z * x.z.abs(), d[1].abs() - hb.y - ha.x * y.x.abs() - ha.y * y.y.abs() - ha.z * y.z.abs(), d[2].abs() - hb.z - ha.x * z.x.abs() - ha.y * z.y.abs() - ha.z * z.z.abs()]
+    let j: u64 = if sb[0] >= sb[1] && sb[0] >= sb[2] { 0 } else if sb[1] >= sb[2] { 1 } else { 2 }
+    if sb[j] > reach { return }
+    let best = std.f32.max(sa[i], sb[j])
+    // edges against edges
+    let edge: f32 = -1.0e9
+    let (ei, ej) = (0u64, 0u64)
+    let eo = v3(0.0, 1.0, 0.0)
+    for u in 0u64..3 {
+        for v in 0u64..3 {
+            let w = way[v]
+            let c = part_of(w, u)
+            let l2 = 1.0 - c * c
+            if l2 < 0.001 { continue }
+            let l = if u == 0 { v3(0.0, 0.0 - w.z, w.y) } else if u == 1 { v3(w.z, 0.0, 0.0 - w.x) } else { v3(0.0 - w.y, w.x, 0.0) }
+            let t = p.dot(l)
+            let ra = ha.x * l.x.abs() + ha.y * l.y.abs() + ha.z * l.z.abs()
+            let rb = hb.x * x.dot(l).abs() + hb.y * y.dot(l).abs() + hb.z * z.dot(l).abs()
+            let k = 1.0 / l2.sqrt()
+            let s = (t.abs() - ra - rb) * k
+            if s > reach { return }
+            if s > edge {
+                edge = s
+                ei = u
+                ej = v
+                eo = l.mul(if t < 0.0 { 0.0 - k } else { k })
+            }
+        }
+    }
+    // faces hold still better than edges, so an edge must be clearly the better one
+    if edge > best * (if best < 0.0 { 0.95 } else { 1.0 }) + 0.002 {
+        let pa = v3(if ei == 0 { 0.0 } else { sign_of(eo.x) * ha.x }, if ei == 1 { 0.0 } else { sign_of(eo.y) * ha.y }, if ei == 2 { 0.0 } else { sign_of(eo.z) * ha.z })
+        let pb = p
+        for k in 0u64..3 { if k != ej { pb = pb.sub(way[k].mul(sign_of(eo.dot(way[k])) * part_of(hb, k))) } }
+        let (u, v) = (along_way(ei, 1.0), way[ej])
+        let r = pb.sub(pa)
+        let c = u.dot(v)
+        let (f, g) = (r.dot(u), r.dot(v))
+        let k = 1.0 / (1.0 - c * c)
+        m.out = eo
+        m.add(pa.add(u.mul((f - c * g) * k)), pb.add(v.mul((c * f - g) * k)), edge, 100 + (ei * 3 + ej).to_u32())
+        return
+    }
+    if sb[j] > sa[i] + 0.001 {
+        // the same the other way round
+        let back = b.turn.back()
+        let q = Pose { turn: back, at: back.rot(p.mul(-1.0)) }
+        let from = m.n.to_u64()
+        let s = if d[j] > 0.0 { -1.0f32 } else { 1.0 }
+        m.face(hb, j, s, q, ha, reach, 64)
+        m.out = way[j].mul(0.0 - s)
+        for k in from..m.n.to_u64() {
+            let (c, e) = (m.on_a[k], m.on_b[k])
+            m.on_a[k] = b.turn.rot(e).add(p)
+            m.on_b[k] = b.turn.rot(c).add(p)
+        }
+        return
+    }
+    let s = sign_of(part_of(p, i))
+    m.face(ha, i, s, b, hb, reach, 0)
+    m.out = along_way(i, s)
+}
+/// Cuts the face of the other box that looks at face i of this one to what lies over it. side: which of the two.
+priv fn Meeting.face(mut m: Meeting, h: V3, i: u64, side: f32, b: Pose, hb: V3, reach: f32, id: u32) {
+    let way = [b.turn.rot(v3(1.0, 0.0, 0.0)), b.turn.rot(v3(0.0, 1.0, 0.0)), b.turn.rot(v3(0.0, 0.0, 1.0))]
+    let (x, y, z) = (part_of(way[0], i), part_of(way[1], i), part_of(way[2], i))
+    let j: u64 = if x.abs() >= y.abs() && x.abs() >= z.abs() { 0 } else if y.abs() >= z.abs() { 1 } else { 2 }
+    let t = if (if j == 0 { x } else if j == 1 { y } else { z }) * side > 0.0 { -1.0f32 } else { 1.0 }
+    let (j1, j2) = ((j + 1) % 3, (j + 2) % 3)
+    let c = b.at.add(way[j].mul(t * part_of(hb, j)))
+    let (u, v) = (way[j1].mul(part_of(hb, j1)), way[j2].mul(part_of(hb, j2)))
+    let from = [c.add(u).add(v), c.sub(u).add(v), c.sub(u).sub(v), c.add(u).sub(v), c, c, c, c, c, c]
+    let tag: [u32; 10] = [1, 2, 3, 4, 0, 0, 0, 0, 0, 0]
+    let n: u64 = 4
+    let plane: u32 = 0
+    for axis in [(i + 1) % 3, (i + 2) % 3] {
+        let far = part_of(h, axis)
+        for s in [1.0f32, -1.0] {
+            plane += 1
+            let (to, tags) = (from, tag)
+            let k: u64 = 0
+            let was = from[n - 1]
+            let was_d = s * part_of(was, axis) - far
+            let was_tag = tag[n - 1]
+            for q in 0..n {
+                let d = s * part_of(from[q], axis) - far
+                if (d <= 0.0) != (was_d <= 0.0) {
+                    to[k] = was.add(from[q].sub(was).mul(was_d / (was_d - d)))
+                    tags[k] = (if d <= 0.0 { tag[q] & 7 } else { was_tag & 7 }) | (plane << 3) | (if d <= 0.0 { 64u32 } else { 0 })
+                    k += 1
+                }
+                if d <= 0.0 {
+                    to[k] = from[q]
+                    tags[k] = tag[q]
+                    k += 1
+                }
+                was = from[q]
+                was_d = d
+                was_tag = tag[q]
+                if k >= 9 { break }
+            }
+            from = to
+            tag = tags
+            n = k
+            if n == 0 { return }
+        }
+    }
+    let top = part_of(h, i)
+    for q in 0..n {
+        let g = side * part_of(from[q], i) - top
+        if g > reach { continue }
+        m.add(from[q].sub(along_way(i, side * g)), from[q], g, tag[q] | (id << 2) | ((i * 2).to_u32() + (if side > 0.0 { 1u32 } else { 0 })) << 10)
+    }
+}
+
+/// Of many places the four that hold best: the deepest, the one farthest from it, and the two farthest to either side.
+pub fn Meeting.fewer(mut m: Meeting) {
+    let n = m.n.to_u64()
+    if n <= 4 { return }
+    let a: u64 = 0
+    for i in 1..n { if m.gap[i] < m.gap[a] { a = i } }
+    let (b, far) = (a, 0.0f32)
+    for i in 0..n {
+        let d = m.on_a[i].sub(m.on_a[a])
+        if d.dot(d) > far {
+            far = d.dot(d)
+            b = i
+        }
+    }
+    let (c, d, most, least) = (a, a, 1.0e-9f32, -1.0e-9f32)
+    let e = m.on_a[b].sub(m.on_a[a])
+    for i in 0..n {
+        if i == a || i == b { continue }
+        let s = e.cross(m.on_a[i].sub(m.on_a[a])).dot(m.out)
+        if s > most {
+            most = s
+            c = i
+        }
+        if s < least {
+            least = s
+            d = i
+        }
+    }
+    let (pa, pb, id, gap) = (m.on_a, m.on_b, m.id, m.gap)
+    m.n = 0
+    for i in [a, b, c, d] { if i != a || m.n == 0 { m.add(pa[i], pb[i], gap[i], id[i]) } }
+}
+
+@inline
+priv fn into_box(p: V3, h: V3) -> V3 { v3(std.f32.clamp(p.x, 0.0 - h.x, h.x), std.f32.clamp(p.y, 0.0 - h.y, h.y), std.f32.clamp(p.z, 0.0 - h.z, h.z)) }
+priv fn Meeting.rod_on_box(mut m: Meeting, h: V3, b: Pose, half: f32, r: f32, reach: f32) {
+    let d = b.turn.rot(v3(0.0, half, 0.0))
+    let (p, q) = (b.at.sub(d), b.at.add(d))
+    // how near a place on the rod is to the box only ever falls and then rises
+    let t: f32 = 0.5
+    if half > 0.0 {
+        let (low, high) = (0.0f32, 1.0f32)
+        for _ in 0u64..16 {
+            t = (low + high) * 0.5
+            let s = p.add(q.sub(p).mul(t))
+            if s.sub(into_box(s, h)).dot(d) > 0.0 { high = t } else { low = t }
+        }
+    }
+    let s = p.add(q.sub(p).mul(t))
+    let c = into_box(s, h)
+    let e = s.sub(c)
+    let far = e.size()
+    if far - r > reach { return }
+    let (i, side) = (0u64, 1.0f32)
+    if far > 1.0e-4 {
+        let n = e.mul(1.0 / far)
+        i = if n.x.abs() >= n.y.abs() && n.x.abs() >= n.z.abs() { 0 } else if n.y.abs() >= n.z.abs() { 1 } else { 2 }
+        side = sign_of(part_of(n, i))
+        if half == 0.0 || part_of(n, i).abs() < 0.98 {
+            m.out = n
+            m.add(c, s.sub(n.mul(r)), far - r, 1)
+            return
+        }
+    } else {
+        // its core is inside: out by the shortest way
+        let best: f32 = -1.0e9
+        for k in 0u64..3 {
+            for z in [1.0f32, -1.0] {
+                let g = std.f32.min(z * part_of(p, k), z * part_of(q, k)) - part_of(h, k)
+                if g > best {
+                    best = g
+                    i = k
+                    side = z
+                }
+            }
+        }
+    }
+    m.out = along_way(i, side)
+    // the stretch of it that lies over that face
+    let (low, high) = (0.0f32, 1.0f32)
+    for k in [(i + 1) % 3, (i + 2) % 3] {
+        let (u, v, l) = (part_of(p, k), part_of(q, k), part_of(h, k))
+        if (v - u).abs() < 1.0e-6 { continue }
+        let (x, y) = ((0.0 - l - u) / (v - u), (l - u) / (v - u))
+        low = std.f32.max(low, std.f32.min(x, y))
+        high = std.f32.min(high, std.f32.max(x, y))
+    }
+    if low > high {
+        low = t
+        high = t
+    }
+    let id: u32 = 2
+    for z in [low, high] {
+        let s = p.add(q.sub(p).mul(z))
+        let g = side * part_of(s, i) - part_of(h, i)
+        if g - r <= reach { m.add(s.sub(along_way(i, side * g)), s.sub(along_way(i, side * r)), g - r, id) }
+        id += 1
+        if half == 0.0 || high - low < 1.0e-4 { break }
+    }
+}
+/// Two rods or balls, the first along y round the middle.
+priv fn Meeting.rods(mut m: Meeting, la: f32, ra: f32, b: Pose, lb: f32, rb: f32, reach: f32) {
+    let w = b.turn.rot(v3(0.0, 1.0, 0.0))
+    let c = b.at
+    // nearest places: s along the first, t along the second
+    let k = w.y
+    let l2 = 1.0 - k * k
+    let t: f32 = 0.0
+    let s: f32 = 0.0
+    if l2 > 1.0e-6 && lb > 0.0 { t = std.f32.clamp((k * c.y - c.dot(w)) / l2, 0.0 - lb, lb) }
+    s = std.f32.clamp(c.y + k * t, 0.0 - la, la)
+    t = std.f32.clamp(k * s - c.dot(w), 0.0 - lb, lb)
+    s = std.f32.clamp(c.y + k * t, 0.0 - la, la)
+    let d = c.add(w.mul(t)).sub(v3(0.0, s, 0.0))
+    let far = d.size()
+    if far - ra - rb > reach { return }
+    let n = if far > 1.0e-5 { d.mul(1.0 / far) } else { v3(1.0, 0.0, 0.0) }
+    m.out = n
+    // side by side they touch in two places
+    if l2 < 0.01 && la > 0.0 && lb > 0.0 && n.y.abs() < 0.1 {
+        let (u, v) = (c.y - lb, c.y + lb)
+        let (low, high) = (std.f32.max(u, 0.0 - la), std.f32.min(v, la))
+        if high - low > 0.01 {
+            let id: u32 = 1
+            for y in [low, high] {
+                let q = c.add(w.mul((y - c.y) * (if k > 0.0 { 1.0 } else { -1.0 })))
+                let g = q.sub(v3(0.0, y, 0.0)).dot(n) - ra - rb
+                if g <= reach { m.add(v3(0.0, y, 0.0).add(n.mul(ra)), q.sub(n.mul(rb)), g, id) }
+                id += 1
+            }
+            return
+        }
+    }
+    m.add(v3(0.0, s, 0.0).add(n.mul(ra)), c.add(w.mul(t)).sub(n.mul(rb)), far - ra - rb, 3)
+}
+
+/// Where a line goes into a shape, in the shape's own space: how far along, and the way the surface looks.
+pub fn line_meets(form: Form, h: V3, from: V3, way: V3, far: f32) -> Option<(f32, V3)> {
+    if form == .Box {
+        let (into, out, axis, side) = (0.0f32, far, 9u64, 0.0f32)
+        for i in 0u64..3 {
+            let (o, d, l) = (part_of(from, i), part_of(way, i), part_of(h, i))
+            if d.abs() < 1.0e-9 {
+                if o.abs() > l { return .None }
+                continue
+            }
+            let (x, y) = ((0.0 - l - o) / d, (l - o) / d)
+            let (a, b) = (std.f32.min(x, y), std.f32.max(x, y))
+            if a > into {
+                into = a
+                axis = i
+                side = if d > 0.0 { -1.0 } else { 1.0 }
+            }
+            out = std.f32.min(out, b)
+        }
+        return if into <= out && axis < 9 { .Some((into, along_way(axis, side))) } else { .None }
+    }
+    let l = if form == .Rod { h.y } else { 0.0 }
+    let best = far
+    let hit = false
+    let out = way
+    if l > 0.0 {
+        let a = way.x * way.x + way.z * way.z
+        if a > 1.0e-9 {
+            let b = from.x * way.x + from.z * way.z
+            let d = b * b - a * (from.x * from.x + from.z * from.z - h.x * h.x)
+            if d >= 0.0 {
+                let t = (0.0 - b - d.sqrt()) / a
+                let y = from.y + way.y * t
+                if t >= 0.0 && t < best && y.abs() <= l {
+                    best = t
+                    hit = true
+                    out = v3(from.x + way.x * t, 0.0, from.z + way.z * t).mul(1.0 / h.x)
+                }
+            }
+        }
+    }
+    for y in [l, 0.0 - l] {
+        let o = v3(from.x, from.y - y, from.z)
+        let b = o.dot(way)
+        let d = b * b - o.dot(o) + h.x * h.x
+        if d < 0.0 { continue }
+        let t = 0.0 - b - d.sqrt()
+        if t >= 0.0 && t < best {
+            best = t
+            hit = true
+            out = o.add(way.mul(t)).mul(1.0 / h.x)
+        }
+    }
+    if hit { .Some((best, out)) } else { .None }
+}
