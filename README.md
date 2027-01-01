@@ -35,8 +35,10 @@ Milliseconds a step, lower is better; the quickest of three runs, the two engine
 | Joint grid: 10,000 balls, 19,800 joints | 1 | 15.8 | 20.8 |
 | | 4 | 4.8 | 5.9 |
 | | 8 | 4.1 | 4.4 |
+| Junkyard: 10,584 rocks stirred by a drum | 1 | 41.5 | 39.4 |
+| | 8 | 9.0 | 7.5 |
 
-So about level, a little ahead in most. Box3D's other scenes have not been compared.
+So about level: ahead with joints and many small piles, behind where many-cornered hulls lie in a heap. The junkyard on one thread was run once. Box3D's other scenes have not been compared.
 
 `blood build race.main --release -o build/race.exe`, then `build/race.exe 8 large`, for the figures; `blood test --release` for the tests.
 
