@@ -3,7 +3,7 @@
 namespace bloodbox
 
 /// What one worker has to itself. runs: for each colour, which of its presses, from and to.
-pub struct Crew { priv found: Vec<u32>, priv pairs: Vec<[u32; 3]>, priv presses: Vec<Press>, priv runs: Vec<[u32; 2]>, priv joints: Vec<Tether>, priv reins: Vec<[u32; 4]>, priv links: Vec<Links> }
+pub struct Crew { priv found: Vec<u32>, priv pairs: Vec<[u32; 3]>, priv presses: Vec<Press>, priv runs: Vec<[u32; 2]>, priv joints: Vec<Tether>, priv reins: Vec<[u32; 4]>, priv links: Vec<Links>, priv boxes: Vec<(u32, V3, V3)> }
 /// Numbers that any worker may add to.
 pub struct Heard { priv n: std.sync.Atomic<u64>, priv v: Vec<std.sync.Atomic<u32>> }
 pub fn Heard.new() -> Heard { Heard { n: std.sync.Atomic.new(0u64), v: [] } }
@@ -35,7 +35,7 @@ fn Bell.wait(b: Bell, mut round: u64, workers: u64) {
 
 fn World.crew_up(mut w: World, workers: u64) {
     w.crews.reserve(workers)
-    while w.crews.len() < workers { w.crews.push(Crew { found: [], pairs: [], presses: [], runs: [], joints: [], reins: [], links: [] }) }
+    while w.crews.len() < workers { w.crews.push(Crew { found: [], pairs: [], presses: [], runs: [], joints: [], reins: [], links: [], boxes: [] }) }
 }
 @inline
 fn World.tick(mut w: World, i: u64, from: u64) -> u64 {
@@ -80,7 +80,8 @@ pub fn World.step(mut w: World, dt: f32) {
     heard.ready(mass.len())
     for i in w.awake { mass[i.to_u64()].arrive(i, w, heard, dt) }
     w.mass = move mass
-    w.land(heard, dt)
+    crews[0].widen(w, heard.all(), 0, 1, dt)
+    w.land(mut crews)
     w.heard = move heard
     w.crews = move crews
     t = w.tick(4, t)
@@ -129,7 +130,9 @@ pub fn World.step_on(mut w: World, dt: f32, workers: u64) needs { std.tasks.Task
     let part = piece(mass.len(), many)
     std.tasks.par_for_chunks_mut(mut mass, part, |k, mut c| { for i in 0..c.len() { if c[i].nap == NONE && (c[i].light > 0.0 || c[i].hand) { c[i].arrive((k * part + i).to_u32(), w, heard, dt) } } })
     w.mass = move mass
-    w.land(heard, dt)
+    let far = heard.all()
+    std.tasks.par_for_chunks_mut(mut crews, 1, |k, mut c| { c[0].widen(w, far, k, many, dt) })
+    w.land(mut crews)
     w.heard = move heard
     w.crews = move crews
     t = w.tick(4, t)
@@ -310,8 +313,27 @@ fn Mass.arrive(mut m: Mass, i: u32, w: World, heard: Heard, dt: f32) {
     if m.hand { f[0].begin(none, none) } else { f[0].begin(v, s) }
     if m.strayed(w, v, dt) { heard.add(i) }
 }
-fn World.land(mut w: World, heard: Heard, dt: f32) {
-    for i in heard.all() { w.follow(i.to_u64(), dt) }
+/// New boxes for one worker's share of the bodies that left theirs.
+fn Crew.widen(mut c: Crew, w: World, far: [u32], k: u64, many: u64, dt: f32) {
+    for n in share(far.len(), k, many)..share(far.len(), k + 1, many) {
+        let p = w.mass[far[n].to_u64()].first
+        while p != NONE {
+            let (low, high) = w.roomy(p.to_u64(), dt)
+            c.boxes.push((p, low, high))
+            p = w.parts[p.to_u64()].next
+        }
+    }
+}
+fn World.land(mut w: World, mut crews: Vec<Crew>) {
+    for c in 0..crews.len() {
+        for (k, low, high) in crews[c].boxes {
+            w.parts[k.to_u64()].low = low
+            w.parts[k.to_u64()].high = high
+            w.moving.moved(k, low, high)
+            w.stirred.push(k)
+        }
+        crews[c].boxes.clear()
+    }
     if !w.tears { return }
     for j in 0..w.joints.len() { if !w.joints[j].broken && w.strains[j].torn() { w.untie(j) } }
 }

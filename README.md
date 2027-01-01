@@ -36,9 +36,9 @@ Milliseconds a step, lower is better; the quickest of three runs, the two engine
 | | 4 | 3.2 | 7.9 |
 | | 8 | 2.2 | 4.8 |
 | Junkyard: 10,584 rocks stirred by a drum | 1 | 41.5 | 39.4 |
-| | 8 | 7.9 | 7.5 |
+| | 8 | 7.1 | 7.6 |
 
-So about level on piles, a little behind where many-cornered hulls lie in a heap, and two to three times as fast with plain ball joints, which are solved eight at a time here; joints with limits, springs or motors are not. The junkyard was run once on one thread and twice on eight, and the joints on a later build than the pyramids. Box3D's other scenes have not been compared.
+So about level on piles, and two to three times as fast with plain ball joints, which are solved eight at a time here; joints with limits, springs or motors are not. The junkyard on one thread was run once. The joints, and the junkyard on eight threads, were run on later builds than the rest. Box3D's other scenes have not been compared.
 
 `blood build race.main --release -o build/race.exe`, then `build/race.exe 8 large`, for the figures; `blood test --release` for the tests.
 

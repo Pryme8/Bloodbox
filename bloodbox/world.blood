@@ -398,14 +398,19 @@ fn Part.bounds(p: Part, m: Mass, w: World) -> (V3, V3) {
     (mid.sub(e), mid.add(e))
 }
 fn World.fatten(mut w: World, k: u64, dt: f32) {
+    let (low, high) = w.roomy(k, dt)
+    w.parts[k].low = low
+    w.parts[k].high = high
+}
+/// The box a shape gets: with room round it, and ahead of it as far as it will go.
+fn World.roomy(w: World, k: u64, dt: f32) -> (V3, V3) {
     let b = w.parts[k].body.to_u64()
     let (low, high) = w.parts[k].bounds(w.mass[b], w)
     let size = high.sub(low)
     let room = if w.mass[b].light > 0.0 || w.mass[b].hand { std.f32.min(0.05, 0.125 * std.f32.max(size.x, std.f32.max(size.y, size.z))) + NEAR } else { NEAR }
     let go = w.speed(w.parts[k].body).mul(dt)
     room += w.whirls(k, dt)
-    w.parts[k].low = v3(low.x - room + std.f32.min(go.x, 0.0), low.y - room + std.f32.min(go.y, 0.0), low.z - room + std.f32.min(go.z, 0.0))
-    w.parts[k].high = v3(high.x + room + std.f32.max(go.x, 0.0), high.y + room + std.f32.max(go.y, 0.0), high.z + room + std.f32.max(go.z, 0.0))
+    (v3(low.x - room + std.f32.min(go.x, 0.0), low.y - room + std.f32.min(go.y, 0.0), low.z - room + std.f32.min(go.z, 0.0)), v3(high.x + room + std.f32.max(go.x, 0.0), high.y + room + std.f32.max(go.y, 0.0), high.z + room + std.f32.max(go.z, 0.0)))
 }
 /// Whether any shape of a body has left its box, or will by the next step.
 fn Mass.strayed(m: Mass, w: World, speed: V3, dt: f32) -> bool {
