@@ -13,7 +13,7 @@ fn World.core(w: World, k: u64, t: u32) -> Core {
     }
     if w.parts[k].form == .Mesh {
         c.n = 3
-        for i in 0u64..3 { c.p[i] = p.at.add(p.turn.rot(w.meshes[s].points[w.meshes[s].tris[t.to_u64()][i].to_u64()])) }
+        for i in 0u64..3 { c.p[i] = p.at.add(p.turn.rot(w.meshes[s].corner(t.to_u64(), i))) }
     }
     c
 }

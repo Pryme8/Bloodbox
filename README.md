@@ -1,6 +1,6 @@
 # Bloodbox
 
-3D physics in [Blood](https://github.com/anomalyco/blood): boxes, balls, rods, hulls and triangle ground; joints with springs and motors, chains, wheels; gates, sweeps, and someone who walks. On one thread or several. The design is learnt from Erin Catto's [Box3D](https://github.com/erincatto/box3d) (MIT); the code is Blood's own. Made beside [BloodOfBabylon](https://github.com/Pryme8/BloodOfBabylon), and needs nothing from it.
+3D physics in [Blood](https://github.com/anomalyco/blood): boxes, balls, rods, hulls and triangle ground; joints with springs and motors, chains, wheels; cars on tyres, ledges one jumps up through, gates, sweeps, playback, and someone who walks. On one thread or several. The design is learnt from Erin Catto's [Box3D](https://github.com/erincatto/box3d) (MIT); the code is Blood's own. Made beside [BloodOfBabylon](https://github.com/Pryme8/BloodOfBabylon), and needs nothing from it.
 
 **This is early**: a day old. See [what is there and what is not](PARITY.md).
 
@@ -32,13 +32,13 @@ Milliseconds a step, lower is better; the quickest of three runs, the two engine
 | Many pyramids: 10,780 boxes, 28,420 contacts | 1 | 17.2 | 17.5 |
 | | 4 | 6.1 | 7.3 |
 | | 8 | 4.5 | 5.1 |
-| Joint grid: 10,000 balls, 19,800 joints | 1 | 15.8 | 20.8 |
-| | 4 | 4.8 | 5.9 |
-| | 8 | 4.1 | 4.4 |
+| Joint grid: 10,000 balls, 19,800 joints | 1 | 6.9 | 20.0 |
+| | 4 | 3.2 | 7.9 |
+| | 8 | 2.2 | 4.8 |
 | Junkyard: 10,584 rocks stirred by a drum | 1 | 41.5 | 39.4 |
-| | 8 | 9.0 | 7.5 |
+| | 8 | 7.9 | 7.5 |
 
-So about level: ahead with joints and many small piles, behind where many-cornered hulls lie in a heap. The junkyard on one thread was run once. Box3D's other scenes have not been compared.
+So about level on piles, a little behind where many-cornered hulls lie in a heap, and two to three times as fast with plain ball joints, which are solved eight at a time here; joints with limits, springs or motors are not. The junkyard was run once on one thread and twice on eight, and the joints on a later build than the pyramids. Box3D's other scenes have not been compared.
 
 `blood build race.main --release -o build/race.exe`, then `build/race.exe 8 large`, for the figures; `blood test --release` for the tests.
 

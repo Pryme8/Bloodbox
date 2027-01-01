@@ -63,3 +63,10 @@ pub fn about(axis: V3, a: f32) -> Turn {
 }
 @inline
 pub fn Pose.after(a: Pose, b: Pose) -> Pose { Pose { turn: a.turn.after(b.turn), at: a.at.add(a.turn.rot(b.at)) } }
+/// Part of the way from one turn to another, 0 to 1, by the shorter road.
+pub fn Turn.toward(a: Turn, b: Turn, k: f32) -> Turn {
+    let s = if a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0.0 { 0.0 - k } else { k }
+    let (x, y, z, w) = (a.x * (1.0 - k) + b.x * s, a.y * (1.0 - k) + b.y * s, a.z * (1.0 - k) + b.z * s, a.w * (1.0 - k) + b.w * s)
+    let l = 1.0 / std.f32.sqrt(x * x + y * y + z * z + w * w)
+    Turn { x: x * l, y: y * l, z: z * l, w: w * l }
+}

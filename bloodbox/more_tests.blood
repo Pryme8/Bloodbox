@@ -1,0 +1,308 @@
+namespace bloodbox
+
+const TICK: f32 = 1.0 / 60.0
+fn floored() -> World {
+    let w = World.new()
+    let _ = w.add(Solid.fixed(v3(0.0, -1.0, 0.0), .Box, v3(200.0, 1.0, 200.0)))
+    w
+}
+fn box_at(x: f32, y: f32, z: f32, weight: f32) -> Solid { Solid.loose(v3(x, y, z), .Box, v3(0.5, 0.5, 0.5), weight) }
+fn steps(mut w: World, n: u64) { for _ in 0..n { w.step(TICK) } }
+
+test "plain joints solved eight at a time do what they do one at a time" {
+    // a net of 40 by 30 hung at its top: more than are solved in turn
+    let w = World.new()
+    let row: Vec<u32> = []
+    for y in 0u64..30 { for x in 0u64..40 {
+        let p = v3(x.to_f32() * 0.5, 0.0 - y.to_f32() * 0.5, 0.0)
+        let b = w.add(Solid { meets: 0, ..Solid.loose(p, .Ball, v3(0.25, 0.25, 0.25), if y == 0 { 0.0 } else { 1.0 }) })
+        if y > 0 { let _ = w.ball(row[row.len() - 40], b, p.add(v3(0.0, 0.25, 0.0)), 4.0) }
+        if x > 0 { let _ = w.ball(row[row.len() - 1], b, p.sub(v3(0.25, 0.0, 0.0)), 4.0) }
+        row.push(b)
+    } }
+    assert w.joints.len() > 1024 * 2
+    w.strike(row[700], w.place(row[700]).at, v3(0.0, 0.0, 30.0))
+    let worst: f32 = 0.0
+    for f in 0u64..240 {
+        w.step(TICK)
+        // it is let go all at once: after two seconds it hangs
+        if f == 120 { worst = 0.0 }
+        for j in 0..w.joints.len() {
+            let (a, b) = w.ends(j)
+            worst = std.f32.max(worst, a.sub(b).size())
+        }
+    }
+    // they give a little under thirty times their weight
+    assert worst < 0.08
+    // the top joints carry what hangs on them: 29 balls a column, 40 columns
+    let sum: f32 = 0.0
+    for j in 0..w.joints.len() { if w.place(w.joints[j].a).at.y == 0.0 && w.place(w.joints[j].b).at.y < -0.3 { sum += w.strain(j, TICK) } }
+    assert (sum / (29.0 * 40.0 * 9.81) - 1.0).abs() < 0.15
+}
+
+test "a shoulder leans only so far and is not wrung" {
+    let w = World.new()
+    w.pull = v3(0.0, 0.0, 0.0)
+    let arm = w.add(Solid { spin_drag: 0.0, ..Solid.loose(v3(0.0, -0.5, 0.0), .Box, v3(0.1, 0.5, 0.15), 3.0) })
+    let _ = w.shoulder(0, arm, v3(0.0, 0.0, 0.0), v3(0.0, -1.0, 0.0), 0.8, -0.3, 0.5)
+    w.set_speed(arm, v3(2.0, 0.0, 1.0), v3(-2.0, 9.0, 4.0))
+    let (lean, low, high) = (0.0f32, 0.0f32, 0.0f32)
+    for _ in 0u64..600 {
+        w.step(TICK)
+        let q = w.place(arm).turn
+        let way = q.rot(v3(0.0, -1.0, 0.0))
+        lean = std.f32.max(lean, std.f32.acos(std.f32.clamp(0.0 - way.y, -1.0, 1.0)))
+        let t = 2.0 * std.f32.atan2(0.0 - q.y, q.w)
+        low = std.f32.min(low, t)
+        high = std.f32.max(high, t)
+    }
+    assert lean < 0.9 && low > -0.45 && high < 0.65 && (high > 0.35 || low < -0.2)
+}
+
+test "a motor drives at a speed, and no harder than it may" {
+    let w = World.new()
+    w.pull = v3(0.0, 0.0, 0.0)
+    let b = w.add(box_at(0.0, 0.0, 0.0, 10.0))
+    let j = w.join(.Motor, 0, b, v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0))
+    w.joints[j].go = v3(3.0, 0.0, 0.0)
+    w.joints[j].force = 20.0
+    w.joints[j].whirl = v3(0.0, 2.0, 0.0)
+    w.joints[j].torque = 100.0
+    steps(mut w, 30)
+    // 20 newtons on 10 kilograms for half a second
+    assert (w.speed(b).x - 1.0).abs() < 0.03 && (w.spin(b).y - 2.0).abs() < 0.01
+    steps(mut w, 90)
+    assert (w.speed(b).x - 3.0).abs() < 0.01
+}
+
+test "a flat world stays flat" {
+    let w = floored()
+    let all: Vec<u32> = []
+    for i in 0u64..12 {
+        let b = w.add(box_at((i % 3).to_f32() * 0.4, 1.0 + i.to_f32() * 1.1, 0.0, 5.0))
+        let _ = w.flatten(b, v3(0.0, 0.0, 1.0))
+        all.push(b)
+    }
+    steps(mut w, 300)
+    for b in all {
+        let p = w.place(b)
+        assert p.at.z.abs() < 0.01 && p.turn.x.abs() + p.turn.y.abs() < 0.01 && p.at.y > 0.4
+    }
+}
+
+test "a ledge holds from above and lets through from below" {
+    let w = World.new()
+    let _ = w.add(Solid { one_way: v3(0.0, 1.0, 0.0), ..Solid.fixed(v3(0.0, 2.0, 0.0), .Box, v3(2.0, 0.1, 2.0)) })
+    let b = w.add(box_at(0.0, 0.0, 0.0, 5.0))
+    w.set_speed(b, v3(0.0, 9.5, 0.0), v3(0.0, 0.0, 0.0))
+    let top: f32 = 0.0
+    for _ in 0u64..180 {
+        w.step(TICK)
+        top = std.f32.max(top, w.place(b).at.y)
+    }
+    assert top > 4.0 && (w.place(b).at.y - 2.6).abs() < 0.02
+}
+
+test "one may say who stops whom" {
+    let w = floored()
+    for (tag, through) in [(1u64, true), (2, false)] {
+        let _ = w.add(Solid { tag, asks: true, ..Solid.fixed(v3(tag.to_f32() * 10.0, 3.0, 0.0), .Box, v3(2.0, 0.5, 2.0)) })
+        let b = w.add(Solid { tag: 7, ..box_at(tag.to_f32() * 10.0, 5.0, 0.0, 5.0) })
+        for _ in 0u64..180 {
+            w.judge(|a, b, _way| a != 1 && b != 1)
+            w.step(TICK)
+        }
+        assert (w.place(b).at.y < 1.0) == through
+    }
+}
+
+test "what is pinned stands, what is freed falls, what is hidden is not there" {
+    let w = floored()
+    let (low, top) = (w.add(box_at(0.0, 0.5, 0.0, 10.0)), w.add(box_at(0.0, 1.5, 0.0, 10.0)))
+    steps(mut w, 90)
+    w.pin(top)
+    w.hide(low)
+    steps(mut w, 90)
+    assert (w.place(top).at.y - 1.5).abs() < 0.02 && w.within(.Ball, v3(0.1, 0.0, 0.0), Pose { turn: NO_TURN, at: v3(0.0, 0.5, 0.0) }, 1).len() == 0
+    w.show(low)
+    w.free(top, 20.0)
+    assert (w.mass[top.to_u64()].light - 0.05).abs() < 1.0e-6
+    steps(mut w, 90)
+    assert (w.place(top).at.y - 1.5).abs() < 0.03 && (w.place(low).at.y - 0.5).abs() < 0.02
+    w.hide(low)
+    steps(mut w, 90)
+    assert (w.place(top).at.y - 0.5).abs() < 0.02
+    // smaller, it comes down; on a layer that the floor does not meet, it falls
+    w.resize(w.mass[top.to_u64()].first, v3(0.5, 0.2, 0.5))
+    steps(mut w, 60)
+    assert (w.place(top).at.y - 0.2).abs() < 0.02
+    w.set_layers(top, 2, 2)
+    steps(mut w, 60)
+    assert w.place(top).at.y < -3.0
+}
+
+test "a steady thing never turns, and one that does not nap stays awake" {
+    let w = floored()
+    let b = w.add(Solid { steady: true, naps: false, ..Solid.loose(v3(0.0, 1.0, 0.0), .Rod, v3(0.3, 0.6, 0.3), 70.0) })
+    w.strike(b, v3(0.3, 1.5, 0.0), v3(50.0, 0.0, 60.0))
+    steps(mut w, 180)
+    assert w.place(b).turn.w == 1.0 && (w.place(b).at.y - 0.9).abs() < 0.02 && !w.asleep(b)
+}
+
+test "what presses on a thing adds up to its weight" {
+    let w = floored()
+    let b = w.add(box_at(0.0, 0.5, 0.0, 10.0))
+    for rests in [false, true] {
+        steps(mut w, if rests { 120 } else { 20 })
+        assert w.asleep(b) == rests
+        let sum: f32 = 0.0
+        for p in w.pressed(b, TICK) {
+            sum += p.force * p.way.y
+            assert p.at.y.abs() < 0.02 && p.by == 1
+        }
+        assert (sum - 98.1).abs() < 3.0
+    }
+    let n = w.nearest(b, v3(3.0, 0.5, 0.2))
+    assert n is .Some(m) && (m.1 - 2.5).abs() < 0.01 && (m.0.x - 0.5).abs() < 0.01 && (m.0.z - 0.2).abs() < 0.01
+}
+
+test "the world can be moved and nobody notices" {
+    let (near, far) = (floored(), floored())
+    for w in [0u64, 1] { for i in 0u64..20 {
+        let s = box_at((i % 10).to_f32() * 2.5, 1.0 + (i / 10).to_f32() * 1.1, 0.0, 5.0)
+        if w == 0 { let _ = near.add(s) } else { let _ = far.add(s) }
+    } }
+    let by = v3(64.0, 0.0, -32.0)
+    for f in 0u64..240 {
+        if f == 60 { far.shift(by) }
+        near.step(TICK)
+        far.step(TICK)
+    }
+    for b in 2u32..22 { assert far.place(b).at.sub(by).sub(near.place(b).at).size() < 0.05 }
+    assert far.first(v3(64.0, 50.0, -32.0), v3(0.0, -1.0, 0.0), 99.0, 1) is .Some(_)
+}
+
+test "a tape shows what was" {
+    let w = floored()
+    let b = w.add(box_at(0.0, 20.0, 0.0, 5.0))
+    let t = Tape.new(60)
+    let was: Vec<f32> = []
+    for _ in 0u64..100 {
+        w.step(TICK)
+        t.note(w)
+        was.push(w.place(b).at.y)
+    }
+    let out: Vec<Pose> = []
+    for ago in [0u64, 1, 30, 59] {
+        t.seen(ago.to_f32(), mut out)
+        assert out[b.to_u64()].at.y == was[99 - ago]
+    }
+    t.seen(10.5, mut out)
+    assert (out[b.to_u64()].at.y - (was[88] + was[89]) * 0.5).abs() < 0.001
+    t.seen(500.0, mut out)
+    assert out[b.to_u64()].at.y == was[40]
+}
+
+test "a thing that whirls does not pass through what is thin" {
+    for spin in [20.0f32, 45.0] {
+        let w = World.new()
+        w.pull = v3(0.0, 0.0, 0.0)
+        let blade = w.add(Solid { spin_drag: 0.0, ..Solid.loose(v3(0.0, 0.0, 0.0), .Box, v3(1.0, 0.05, 0.02), 5.0) })
+        let _ = w.hinge(0, blade, v3(0.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), -1.0e9, 1.0e9)
+        let post = w.add(Solid.fixed(v3(0.0, 0.0, 0.8), .Box, v3(0.01, 0.5, 0.01)))
+        let _ = post
+        w.set_speed(blade, v3(0.0, 0.0, 0.0), v3(0.0, spin, 0.0))
+        let (turned, was) = (0.0f32, 0.0f32)
+        for _ in 0u64..120 {
+            w.step(TICK)
+            let a = w.angle(1 - 1)
+            let d = a - was
+            turned += if d > 3.1416 { d - std.f32.TAU } else if d < -3.1416 { d + std.f32.TAU } else { d }
+            was = a
+        }
+        // never more than half way round
+        assert turned.abs() < 3.0
+    }
+}
+
+test "hills as heights are the same as hills of triangles, and take holes" {
+    let h: Vec<f32> = []
+    for j in 0u64..17 { for i in 0u64..21 { h.push(std.f32.sin(i.to_f32() * 0.9) * std.f32.cos(j.to_f32() * 0.7) * 1.3) } }
+    let m = Mesh.hills(-10.0, -8.0, 1.0, 21, h)
+    let (pts, tris): (Vec<V3>, Vec<[u32; 3]>) = ([], [])
+    for t in 0u64..640 {
+        for i in 0u64..3 { pts.push(m.corner(t, i)) }
+        tris.push([(t * 3).to_u32(), (t * 3 + 1).to_u32(), (t * 3 + 2).to_u32()])
+    }
+    let n = Mesh.new(move pts, move tris)
+    let hits: u64 = 0
+    for k in 0u64..400 {
+        let a = k.to_f32() * 2.399
+        let from = v3(std.f32.sin(a) * 14.0, 1.0 + (k % 7).to_f32(), std.f32.cos(a) * 12.0)
+        let way = v3(std.f32.sin(a * 3.0) * 6.0, -0.5, std.f32.cos(a * 5.0) * 6.0).sub(from).unit()
+        let (x, y) = (m.meets(from, way, 60.0), n.meets(from, way, 60.0))
+        if x is .Some(p) {
+            hits += 1
+            let at = from.add(way.mul(p.0))
+            assert y is .Some(q) && (p.0 - q.0).abs() < 0.002 && at.y.abs() < 1.301 && p.1.dot(way) < 0.0
+        } else { assert y is .None }
+    }
+    assert hits > 200
+    m.hole(0.5, 0.5)
+    assert m.meets(v3(0.5, 9.0, 0.5), v3(0.0, -1.0, 0.0), 60.0) is .None && m.meets(v3(1.5, 9.0, 0.5), v3(0.0, -1.0, 0.0), 60.0) is .Some(_)
+}
+
+test "a car on lines drives, turns and brakes" {
+    let w = floored()
+    let car = w.add(Solid.loose(v3(0.0, 0.9, 0.0), .Box, v3(0.8, 0.3, 1.8), 1000.0))
+    let tyres: Vec<Tyre> = []
+    for z in [1.3f32, -1.3] { for x in [-0.8f32, 0.8] { tyres.push(Tyre { car, at: v3(x, 0.0, z), wide: 0.35, play: 0.4 }) } }
+    let run = [(60u64, 0.0f32, 0.0f32, 0.0f32), (180, 1500.0, 0.0, 0.0), (120, 0.0, 0.3, 0.0), (180, 0.0, 0.0, 4000.0)]
+    let seen: Vec<(V3, V3)> = []
+    for (n, drive, steer, brake) in run {
+        for _ in 0..n {
+            for i in 0u64..4 {
+                tyres[i].drive = if i > 1 { drive } else { 0.0 }
+                tyres[i].steer = if i < 2 { steer } else { 0.0 }
+                tyres[i].brake = brake
+                tyres[i].roll(mut w, TICK)
+            }
+            w.wake(car)
+            w.step(TICK)
+        }
+        seen.push((w.place(car).at, w.speed(car)))
+    }
+    // stands on its springs, then 3000 newtons for three seconds
+    assert seen[0].0.y > 0.5 && seen[0].0.y < 1.0 && seen[0].1.size() < 0.1
+    assert (seen[1].1.z - 9.0).abs() < 1.0 && seen[1].0.x.abs() < 0.1
+    assert seen[2].1.x > 2.0 && w.place(car).turn.rot(v3(0.0, 1.0, 0.0)).y > 0.95
+    assert seen[3].1.size() < 0.1
+}
+
+test "someone held above the ground goes where they want, over what is low" {
+    let w = floored()
+    let _ = w.add(Solid.fixed(v3(0.0, 0.0, 6.0), .Box, v3(3.0, 0.2, 1.0)))
+    let b = w.add(Solid { steady: true, ..Solid.loose(v3(0.0, 1.3, 0.0), .Rod, v3(0.3, 0.4, 0.3), 70.0) })
+    let high: f32 = 0.0
+    for _ in 0u64..240 {
+        let on = w.hover(b, 1.1, 4.0, 300.0, v3(0.0, 0.0, 3.0), 900.0, TICK)
+        assert on is .Some(_)
+        w.step(TICK)
+        high = std.f32.max(high, w.place(b).at.y)
+    }
+    assert (w.speed(b).z - 3.0).abs() < 0.05 && w.place(b).at.z > 11.0 && high > 1.25 && high < 1.4 && (w.place(b).at.y - 1.1).abs() < 0.03
+}
+
+test "the lines drawn lie on what they show" {
+    let w = floored()
+    let _ = w.add(box_at(0.0, 0.5, 0.0, 10.0))
+    steps(mut w, 20)
+    let out: Vec<Stroke> = []
+    w.strokes(v3(0.0, 0.0, 0.0), 5.0, mut out)
+    let (boxes, touching) = (0u64, 0u64)
+    for s in out {
+        if s.kind == 0 { boxes += 1 }
+        if s.kind == 3 { touching += 1 }
+    }
+    assert boxes == 12 && touching == 4
+}

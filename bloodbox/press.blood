@@ -3,29 +3,29 @@ namespace bloodbox
 
 /// Eight places or ways at once.
 @derive(Copy)
-priv struct Eight { x: simd<f32, 8>, y: simd<f32, 8>, z: simd<f32, 8> }
+struct Eight { x: simd<f32, 8>, y: simd<f32, 8>, z: simd<f32, 8> }
 @inline(always)
-priv fn Eight.add(a: Eight, b: Eight) -> Eight { Eight { x: a.x.add(b.x), y: a.y.add(b.y), z: a.z.add(b.z) } }
+fn Eight.add(a: Eight, b: Eight) -> Eight { Eight { x: a.x.add(b.x), y: a.y.add(b.y), z: a.z.add(b.z) } }
 @inline(always)
-priv fn Eight.sub(a: Eight, b: Eight) -> Eight { Eight { x: a.x.sub(b.x), y: a.y.sub(b.y), z: a.z.sub(b.z) } }
+fn Eight.sub(a: Eight, b: Eight) -> Eight { Eight { x: a.x.sub(b.x), y: a.y.sub(b.y), z: a.z.sub(b.z) } }
 @inline(always)
-priv fn Eight.by(a: Eight, k: simd<f32, 8>) -> Eight { Eight { x: a.x.mul(k), y: a.y.mul(k), z: a.z.mul(k) } }
+fn Eight.by(a: Eight, k: simd<f32, 8>) -> Eight { Eight { x: a.x.mul(k), y: a.y.mul(k), z: a.z.mul(k) } }
 @inline(always)
-priv fn Eight.dot(a: Eight, b: Eight) -> simd<f32, 8> { a.x.mul(b.x).add(a.y.mul(b.y)).add(a.z.mul(b.z)) }
+fn Eight.dot(a: Eight, b: Eight) -> simd<f32, 8> { a.x.mul(b.x).add(a.y.mul(b.y)).add(a.z.mul(b.z)) }
 @inline(always)
-priv fn Eight.cross(a: Eight, b: Eight) -> Eight { Eight { x: a.y.mul(b.z).sub(a.z.mul(b.y)), y: a.z.mul(b.x).sub(a.x.mul(b.z)), z: a.x.mul(b.y).sub(a.y.mul(b.x)) } }
+fn Eight.cross(a: Eight, b: Eight) -> Eight { Eight { x: a.y.mul(b.z).sub(a.z.mul(b.y)), y: a.z.mul(b.x).sub(a.x.mul(b.z)), z: a.x.mul(b.y).sub(a.y.mul(b.x)) } }
 @inline(always)
-priv fn heavy(m: [simd<f32, 8>; 6], p: Eight) -> Eight { Eight { x: m[0].mul(p.x).add(m[3].mul(p.y)).add(m[4].mul(p.z)), y: m[3].mul(p.x).add(m[1].mul(p.y)).add(m[5].mul(p.z)), z: m[4].mul(p.x).add(m[5].mul(p.y)).add(m[2].mul(p.z)) } }
+fn heavy(m: [simd<f32, 8>; 6], p: Eight) -> Eight { Eight { x: m[0].mul(p.x).add(m[3].mul(p.y)).add(m[4].mul(p.z)), y: m[3].mul(p.x).add(m[1].mul(p.y)).add(m[5].mul(p.z)), z: m[4].mul(p.x).add(m[5].mul(p.y)).add(m[2].mul(p.z)) } }
 /// Turned by a turn q, w.
 @inline(always)
-priv fn Eight.turned(a: Eight, q: Eight, w: simd<f32, 8>) -> Eight {
+fn Eight.turned(a: Eight, q: Eight, w: simd<f32, 8>) -> Eight {
     let t = q.cross(a)
     let u = Eight { x: t.x.add(t.x), y: t.y.add(t.y), z: t.z.add(t.z) }
     a.add(u.by(w)).add(q.cross(u))
 }
 
 /// What eight bodies do now.
-priv struct Doing { v: Eight, w: Eight, at: Eight, q: Eight, qw: simd<f32, 8> }
+struct Doing { v: Eight, w: Eight, at: Eight, q: Eight, qw: simd<f32, 8> }
 pub struct PressSpot { ra: Eight, rb: Eight, gap: simd<f32, 8>, mass: simd<f32, 8>, push: simd<f32, 8>, lever: simd<f32, 8> }
 /// Eight contacts. who: their numbers, NONE for a place that is left over.
 pub struct Press { extra: bool, belt: [simd<f32, 8>; 2], roll: simd<f32, 8>, rolled: Eight, roll_mass: simd<f32, 8>, who: [u32; 8], a: [u32; 8], b: [u32; 8], count: u32, n: Eight, t: Eight, u: Eight, ma: simd<f32, 8>, mb: simd<f32, 8>, ia: [simd<f32, 8>; 6], ib: [simd<f32, 8>; 6], grip: simd<f32, 8>, rate: simd<f32, 8>, scale: simd<f32, 8>, ease: simd<f32, 8>, spots: [PressSpot; 4], ca: Eight, cb: Eight, rub: [simd<f32, 8>; 2], rub_mass: [simd<f32, 8>; 3], twist: simd<f32, 8>, twist_mass: simd<f32, 8> }
@@ -42,6 +42,22 @@ pub fn softness(hertz: f32, damp: f32, h: f32) -> [f32; 3] {
 @inline
 pub fn square_of(n: V3) -> V3 { if n.x.abs() < 0.57 { v3(0.0, n.z, 0.0 - n.y).unit() } else { v3(0.0 - n.y, n.x, 0.0).unit() } }
 
+/// Whether something lies on the side of a one-way shape that holds, and is not on its way through.
+fn World.lets(w: World, t: u64) -> bool {
+    let (a, b) = (w.touches[t].a.to_u64(), w.touches[t].b.to_u64())
+    let n = w.mass[a].turn.rot(w.touches[t].out)
+    for (k, s, i) in [(w.touches[t].sa.to_u64(), 1.0f32, a), (w.touches[t].sb.to_u64(), -1.0, b)] {
+        let way = w.parts[k].one_way
+        if way.size() == 0.0 { continue }
+        let up = w.mass[i].turn.rot(w.parts[k].turn.rot(way)).mul(s)
+        if n.dot(up) < 0.5 || w.flux[b].speed().sub(w.flux[a].speed()).dot(up) * s > 0.5 { return false }
+        // deep in it: it came from below
+        let gap: f32 = 9.0
+        for q in 0..w.touches[t].n.to_u64() { gap = std.f32.min(gap, w.mass[b].at.add(w.mass[b].turn.rot(w.touches[t].on_b[q])).sub(w.mass[a].at).sub(w.mass[a].turn.rot(w.touches[t].on_a[q])).dot(n)) }
+        if gap < -0.05 { return false }
+    }
+    true
+}
 /// Gives each contact a colour that neither of its bodies has yet.
 pub fn World.colour(mut w: World) {
     for c in 0..w.colours.len() { w.colours[c].clear() }
@@ -52,6 +68,8 @@ pub fn World.colour(mut w: World) {
         let t = w.active[n].to_u64()
         if w.touches[t].n == 0 || w.touches[t].sense { continue }
         let (a, b) = (w.touches[t].a.to_u64(), w.touches[t].b.to_u64())
+        if w.touches[t].one_way && !w.lets(t) { continue }
+        if w.touches[t].muted { continue }
         if !w.touches[t].met || w.touches[t].spring > 0.0 { w.greet(t, w.mass[a].turn.rot(w.touches[t].out)) }
         let (fa, fb) = (w.mass[a].light > 0.0, w.mass[b].light > 0.0)
         let taken = (if fa { w.used[a] } else { 0 }) | (if fb { w.used[b] } else { 0 })
@@ -67,21 +85,21 @@ pub fn World.colour(mut w: World) {
 }
 
 /// Lanes of one number, filled one by one before they are made eight.
-priv struct Loom { v: [[f32; 8]; 72] }
+struct Loom { v: [[f32; 8]; 72] }
 @inline(always)
-priv fn Loom.way(mut l: Loom, at: u64, k: u64, p: V3) {
+fn Loom.way(mut l: Loom, at: u64, k: u64, p: V3) {
     l.v[at][k] = p.x
     l.v[at + 1][k] = p.y
     l.v[at + 2][k] = p.z
 }
 @inline(always)
-priv fn Loom.one(l: Loom, at: u64) -> simd<f32, 8> { std.simd.f32x8.from_array(l.v[at]) }
+fn Loom.one(l: Loom, at: u64) -> simd<f32, 8> { std.simd.f32x8.from_array(l.v[at]) }
 @inline(always)
-priv fn Loom.three(l: Loom, at: u64) -> Eight { Eight { x: l.one(at), y: l.one(at + 1), z: l.one(at + 2) } }
+fn Loom.three(l: Loom, at: u64) -> Eight { Eight { x: l.one(at), y: l.one(at + 1), z: l.one(at + 2) } }
 @inline(always)
-priv fn Loom.six(l: Loom, at: u64) -> [simd<f32, 8>; 6] { [l.one(at), l.one(at + 1), l.one(at + 2), l.one(at + 3), l.one(at + 4), l.one(at + 5)] }
+fn Loom.six(l: Loom, at: u64) -> [simd<f32, 8>; 6] { [l.one(at), l.one(at + 1), l.one(at + 2), l.one(at + 3), l.one(at + 4), l.one(at + 5)] }
 @inline(always)
-priv fn Loom.body(mut l: Loom, at: u64, k: u64, m: Mass) {
+fn Loom.body(mut l: Loom, at: u64, k: u64, m: Mass) {
     l.v[at][k] = m.turn.x
     l.v[at + 1][k] = m.turn.y
     l.v[at + 2][k] = m.turn.z
@@ -96,7 +114,7 @@ priv fn Loom.body(mut l: Loom, at: u64, k: u64, m: Mass) {
 }
 /// A way square to this one that changes little when this one does.
 @inline(always)
-priv fn Eight.square(n: Eight) -> Eight {
+fn Eight.square(n: Eight) -> Eight {
     let zero = std.simd.f32x8.splat(0.0)
     let m = n.x.abs() < std.simd.f32x8.splat(0.57)
     let v = Eight { x: std.simd.f32x8.select(m, zero, n.y.neg()), y: std.simd.f32x8.select(m, n.z, n.x), z: std.simd.f32x8.select(m, n.y.neg(), zero) }
@@ -186,7 +204,7 @@ pub fn World.pack(w: World, c: u64, from: u64, count: u64, soft: [f32; 3], firm:
     }
 }
 /// The first picture of a blow, and what will spring back from it.
-priv fn World.greet(mut w: World, t: u64, n: V3) {
+fn World.greet(mut w: World, t: u64, n: V3) {
     let (a, b) = (w.touches[t].a, w.touches[t].b)
     let (qa, qb) = (w.mass[a.to_u64()].turn, w.mass[b.to_u64()].turn)
     let worst: f32 = 0.0
@@ -205,17 +223,17 @@ priv fn World.greet(mut w: World, t: u64, n: V3) {
 }
 
 @inline(always)
-priv fn Flux.all(f: Flux) -> [f32; 13] { [f.get(0), f.get(1), f.get(2), f.get(3), f.get(4), f.get(5), f.get(6), f.get(7), f.get(8), f.get(9), f.get(10), f.get(11), f.get(12)] }
+fn Flux.all(f: Flux) -> [f32; 13] { [f.get(0), f.get(1), f.get(2), f.get(3), f.get(4), f.get(5), f.get(6), f.get(7), f.get(8), f.get(9), f.get(10), f.get(11), f.get(12)] }
 @inline(always)
-priv fn lane(f: [[f32; 13]; 8], k: u64) -> simd<f32, 8> { std.simd.f32x8.from_array([f[0][k], f[1][k], f[2][k], f[3][k], f[4][k], f[5][k], f[6][k], f[7][k]]) }
+fn lane(f: [[f32; 13]; 8], k: u64) -> simd<f32, 8> { std.simd.f32x8.from_array([f[0][k], f[1][k], f[2][k], f[3][k], f[4][k], f[5][k], f[6][k], f[7][k]]) }
 @inline(always)
-priv fn gather(flux: [Flux], i: [u32; 8]) -> Doing {
+fn gather(flux: [Flux], i: [u32; 8]) -> Doing {
     let f = [flux[i[0].to_u64()].all(), flux[i[1].to_u64()].all(), flux[i[2].to_u64()].all(), flux[i[3].to_u64()].all(), flux[i[4].to_u64()].all(), flux[i[5].to_u64()].all(), flux[i[6].to_u64()].all(), flux[i[7].to_u64()].all()]
     Doing { v: Eight { x: lane(f, 0), y: lane(f, 1), z: lane(f, 2) }, w: Eight { x: lane(f, 3), y: lane(f, 4), z: lane(f, 5) }, at: Eight { x: lane(f, 6), y: lane(f, 7), z: lane(f, 8) }, q: Eight { x: lane(f, 9), y: lane(f, 10), z: lane(f, 11) }, qw: lane(f, 12) }
 }
 /// Number 0, the world, is never written: many contacts at once may be with what stands still, and with the places that are left over.
 @inline(always)
-priv fn scatter(flux: [Flux], i: [u32; 8], light: simd<f32, 8>, v: Eight, w: Eight) {
+fn scatter(flux: [Flux], i: [u32; 8], light: simd<f32, 8>, v: Eight, w: Eight) {
     let r = [v.x.to_array(), v.y.to_array(), v.z.to_array(), w.x.to_array(), w.y.to_array(), w.z.to_array()]
     let moves = light.to_array()
     for k in 0u64..8 {

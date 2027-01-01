@@ -1,0 +1,236 @@
+/// Changing what is already in the world, and looking at it closely.
+namespace bloodbox
+
+/// Forgets what a body touches, so that it is worked out again by new rules.
+fn World.anew(mut w: World, b: u32) {
+    let i = b.to_u64()
+    if w.mass[i].light == 0.0 { w.rouse(i) }
+    w.wake(b)
+    let n: u64 = 0
+    while n < w.active.len() {
+        let t = w.active[n].to_u64()
+        if w.touches[t].a == b || w.touches[t].b == b { w.part_ways(n) } else { n += 1 }
+    }
+    let k = w.mass[i].first
+    while k != NONE {
+        w.stirred.push(k)
+        k = w.parts[k.to_u64()].next
+    }
+}
+/// Which layers all shapes of a body are on, and which they meet.
+pub fn World.set_layers(mut w: World, b: u32, layer: u32, meets: u32) requires b.to_u64() < w.mass.len() {
+    let k = w.mass[b.to_u64()].first
+    while k != NONE {
+        w.parts[k.to_u64()].layer = layer
+        w.parts[k.to_u64()].meets = meets
+        k = w.parts[k.to_u64()].next
+    }
+    w.anew(b)
+}
+pub fn World.set_surface(mut w: World, b: u32, grip: f32, spring: f32) requires b.to_u64() < w.mass.len() {
+    let k = w.mass[b.to_u64()].first
+    while k != NONE {
+        w.parts[k.to_u64()].grip = grip
+        w.parts[k.to_u64()].spring = spring
+        k = w.parts[k.to_u64()].next
+    }
+    w.anew(b)
+}
+/// Another size for a shape: k is what World.part returned, or World.mass[body].first. Its weight stays.
+pub fn World.resize(mut w: World, k: u32, half: V3) requires k.to_u64() < w.parts.len() {
+    let q = k.to_u64()
+    let b = w.parts[q].body
+    w.parts[q].half = half
+    w.balance(b)
+    w.refit(b)
+}
+/// Puts all boxes round a body's shapes anew.
+fn World.refit(mut w: World, b: u32) {
+    let k = w.mass[b.to_u64()].first
+    while k != NONE {
+        let q = k.to_u64()
+        w.fatten(q, 0.0)
+        let (low, high) = (w.parts[q].low, w.parts[q].high)
+        if w.mass[b.to_u64()].light > 0.0 || w.mass[b.to_u64()].hand { w.moving.moved(k, low, high) } else { w.still.moved(k, low, high) }
+        k = w.parts[q].next
+    }
+    w.anew(b)
+}
+/// Takes one shape off a body. The last one stays: use World.remove.
+pub fn World.drop_part(mut w: World, k: u32) requires k.to_u64() < w.parts.len() {
+    let q = k.to_u64()
+    let b = w.parts[q].body
+    let i = b.to_u64()
+    if !w.parts[q].alive || (w.mass[i].first == k && w.parts[q].next == NONE) { return }
+    w.anew(b)
+    if w.mass[i].first == k { w.mass[i].first = w.parts[q].next } else {
+        let p = w.mass[i].first.to_u64()
+        while w.parts[p].next != k { p = w.parts[p].next.to_u64() }
+        w.parts[p].next = w.parts[q].next
+    }
+    if w.mass[i].light > 0.0 || w.mass[i].hand { w.moving.remove(k) } else { w.still.remove(k) }
+    w.parts[q].alive = false
+    w.free_part.push(k)
+    w.balance(b)
+}
+/// From one tree to the other, for a body that begins or ceases to move.
+fn World.replant(mut w: World, b: u32, moves: bool) {
+    let k = w.mass[b.to_u64()].first
+    while k != NONE {
+        let (low, high) = (w.parts[k.to_u64()].low, w.parts[k.to_u64()].high)
+        if moves {
+            w.still.remove(k)
+            w.moving.add(k, low, high)
+        } else {
+            w.moving.remove(k)
+            w.still.add(k, low, high)
+        }
+        k = w.parts[k.to_u64()].next
+    }
+}
+fn World.unwatch(mut w: World, b: u32) { for n in 0..w.awake.len() { if w.awake[n] == b {
+    let _ = w.awake.swap_remove(n) ?? 0
+    return
+} } }
+/// Makes a body stand where it is, as if it had been World.fixed.
+pub fn World.pin(mut w: World, b: u32) requires b.to_u64() < w.mass.len() && b > 0 {
+    let i = b.to_u64()
+    if w.mass[i].light == 0.0 { return }
+    w.anew(b)
+    w.unwatch(b)
+    w.mass[i].light = 0.0
+    w.mass[i].bulk = [0.0; 6]
+    w.flux[i].begin(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0))
+    w.replant(b, false)
+}
+/// Lets go of a body that stood still, or gives a loose one another weight, shared among its shapes as it was. Meshes cannot be let go.
+pub fn World.free(mut w: World, b: u32, weight: f32) requires b.to_u64() < w.mass.len() && b > 0 && weight > 0.0 {
+    let i = b.to_u64()
+    let (sum, count, k) = (0.0f32, 0.0f32, w.mass[i].first)
+    while k != NONE {
+        if w.parts[k.to_u64()].form == .Mesh { return }
+        sum += w.parts[k.to_u64()].weight
+        count += 1.0
+        k = w.parts[k.to_u64()].next
+    }
+    k = w.mass[i].first
+    while k != NONE {
+        w.parts[k.to_u64()].weight = if sum > 0.0 { w.parts[k.to_u64()].weight * weight / sum } else { weight / count }
+        k = w.parts[k.to_u64()].next
+    }
+    w.anew(b)
+    let still = w.mass[i].light == 0.0
+    w.mass[i].light = 1.0 / weight
+    w.balance(b)
+    if still {
+        if !w.mass[i].hand {
+            w.replant(b, true)
+            w.awake.push(b)
+        }
+        w.mass[i].hand = false
+    }
+}
+/// Takes a body out of the world for a while, joints and all, without forgetting it. World.show brings it back.
+pub fn World.hide(mut w: World, b: u32) requires b.to_u64() < w.mass.len() && b > 0 {
+    let i = b.to_u64()
+    if w.mass[i].off { return }
+    w.anew(b)
+    w.mass[i].off = true
+    let moves = w.mass[i].light > 0.0 || w.mass[i].hand
+    let k = w.mass[i].first
+    while k != NONE {
+        if moves { w.moving.remove(k) } else { w.still.remove(k) }
+        w.parts[k.to_u64()].alive = false
+        k = w.parts[k.to_u64()].next
+    }
+    if moves { w.unwatch(b) }
+}
+pub fn World.show(mut w: World, b: u32) requires b.to_u64() < w.mass.len() && b > 0 {
+    let i = b.to_u64()
+    if !w.mass[i].off { return }
+    w.mass[i].off = false
+    let moves = w.mass[i].light > 0.0 || w.mass[i].hand
+    let k = w.mass[i].first
+    while k != NONE {
+        let q = k.to_u64()
+        w.parts[q].alive = true
+        w.fatten(q, 0.0)
+        let (low, high) = (w.parts[q].low, w.parts[q].high)
+        if moves { w.moving.add(k, low, high) } else { w.still.add(k, low, high) }
+        k = w.parts[q].next
+    }
+    if moves { w.awake.push(b) }
+    w.anew(b)
+}
+/// The place on a body nearest to a place in the world, and how far that is: 0 inside it. Of a mesh, nothing.
+pub fn World.nearest(w: World, b: u32, to: V3) -> Option<(V3, f32)> requires b.to_u64() < w.mass.len() {
+    let c = Core.of(.Ball, v3(0.0, 0.0, 0.0), .None, Pose { turn: NO_TURN, at: to })
+    let (best, at) = (1.0e30f32, to)
+    let k = w.mass[b.to_u64()].first
+    while k != NONE {
+        if w.parts[k.to_u64()].form != .Mesh {
+            let o = w.core(k.to_u64(), NONE)
+            let d = c.near(o)
+            let far = std.f32.max(d.far - o.r, 0.0)
+            if far < best {
+                best = far
+                at = if far > 0.0 { d.b.add(d.a.sub(d.b).mul(o.r / d.far)) } else { to }
+            }
+        }
+        k = w.parts[k.to_u64()].next
+    }
+    if best < 1.0e29 { .Some((at, best)) } else { .None }
+}
+/// One place where something presses on a body: who, where, which way it pushes the body, and with how many newtons in a step of dt seconds.
+@derive(Copy)
+pub struct Pressed { pub by: u32, pub at: V3, pub way: V3, pub force: f32 }
+pub fn World.pressed(w: World, b: u32, dt: f32) -> Vec<Pressed> requires b.to_u64() < w.mass.len() {
+    let out: Vec<Pressed> = []
+    for t in w.active { w.press_of(t, b, dt, mut out) }
+    let g = w.mass[b.to_u64()].nap
+    if g != NONE { for t in w.groups[g.to_u64()].touches { w.press_of(t, b, dt, mut out) } }
+    out
+}
+fn World.press_of(w: World, t: u32, b: u32, dt: f32, mut out: Vec<Pressed>) {
+    let i = t.to_u64()
+    let (a, c) = (w.touches[i].a, w.touches[i].b)
+    if (a != b && c != b) || w.touches[i].sense { return }
+    let n = w.mass[a.to_u64()].turn.rot(w.touches[i].out).mul(if c == b { 1.0 } else { -1.0 })
+    for k in 0..w.touches[i].n.to_u64() {
+        let push = w.echoes[i].get(k)
+        if push > 0.0 { out.push(Pressed { by: if c == b { a } else { c }, at: w.mass[c.to_u64()].at.add(w.mass[c.to_u64()].turn.rot(w.touches[i].on_b[k])), way: n, force: push * w.steps.to_f32() / dt }) }
+    }
+}
+/// Moves the whole world by so much, for games whose ground goes on for ever: numbers are finest near the middle, so bring there what is being looked at. Nothing feels it.
+pub fn World.shift(mut w: World, by: V3) {
+    for i in 1..w.mass.len() { w.mass[i].at = w.mass[i].at.add(by) }
+    for k in 0..w.parts.len() {
+        w.parts[k].low = w.parts[k].low.add(by)
+        w.parts[k].high = w.parts[k].high.add(by)
+    }
+    w.still.shift(by)
+    w.moving.shift(by)
+    for j in 0..w.joints.len() {
+        if w.joints[j].a == 0 { w.joints[j].on_a = w.joints[j].on_a.add(by) }
+        if w.joints[j].b == 0 { w.joints[j].on_b = w.joints[j].on_b.add(by) }
+    }
+}
+/// A number made of where everything is: two worlds that were treated alike have the same, on any count of threads.
+pub fn World.sum(w: World) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..w.mass.len() {
+        if !w.mass[i].alive { continue }
+        let (p, q, v) = (w.mass[i].at, w.mass[i].turn, w.flux[i].speed())
+        for x in [p.x, p.y, p.z, q.x, q.y, q.z, q.w, v.x, v.y, v.z] { h = (h ^ x.to_bits().to_u64()).wrapping_mul(0x0000_0100_0000_01b3) }
+    }
+    h
+}
+/// Before a step: for each pair that touches and of which one `asks`, whether they shall stop each other now. f is given their tags and the way from the first to the second.
+pub fn World.judge(mut w: World, f: |u64, u64, V3| -> bool) {
+    for n in 0..w.active.len() {
+        let t = w.active[n].to_u64()
+        if !w.touches[t].asks || w.touches[t].n == 0 { continue }
+        let (a, b) = (w.touches[t].a.to_u64(), w.touches[t].b.to_u64())
+        w.touches[t].muted = !f(w.mass[a].tag, w.mass[b].tag, w.mass[a].turn.rot(w.touches[t].out))
+    }
+}

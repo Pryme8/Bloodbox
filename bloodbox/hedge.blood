@@ -59,6 +59,17 @@ pub fn Hedge.moved(mut h: Hedge, k: u32, low: V3, high: V3) {
     h.twigs[t].high = high
     h.loose += 1
 }
+/// Everything in it goes along with the world.
+pub fn Hedge.shift(mut h: Hedge, by: V3) {
+    for i in 0..h.low.len() {
+        h.low[i] = h.low[i].add(by)
+        h.high[i] = h.high[i].add(by)
+    }
+    for i in 0..h.twigs.len() {
+        h.twigs[i].low = h.twigs[i].low.add(by)
+        h.twigs[i].high = h.twigs[i].high.add(by)
+    }
+}
 /// Before it is asked anything.
 pub fn Hedge.ready(mut h: Hedge) {
     if h.fresh.len() > 32 || h.gone * 4 > h.items.len() + 64 || h.worn > h.items.len() * 6 + 64 { h.plant() } else if h.loose > 0 {

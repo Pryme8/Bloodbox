@@ -1,0 +1,74 @@
+/// Ball joints without limits, springs or friction, eight at a time: of one colour, so that no two share a body. What cloth, nets and long chains are made of.
+namespace bloodbox
+
+pub struct Links { me: [u32; 8], a: [u32; 8], b: [u32; 8], ma: simd<f32, 8>, mb: simd<f32, 8>, ia: [simd<f32, 8>; 6], ib: [simd<f32, 8>; 6], ra: Eight, rb: Eight, gap: Eight, k: [simd<f32, 8>; 6], pull: Eight }
+
+/// How fast a joint that has come apart is drawn together at most, metres a second.
+pub const CATCH: f32 = 80.0
+/// Whether it is as plain as that.
+@inline
+pub fn Tether.plain(t: Tether) -> bool { t.how == .Ball && t.most >= 3.1 && t.force == 0.0 && t.hertz == 0.0 && t.breaks == 0.0 && t.twist_least < -1.0e8 && t.twist_most > 1.0e8 }
+@inline
+pub fn World.up(w: World, t: Tether) -> bool {
+    let (a, b) = (t.a.to_u64(), t.b.to_u64())
+    !t.broken && !w.mass[a].off && !w.mass[b].off && ((w.mass[b].light > 0.0 && w.mass[b].nap == NONE) || (w.mass[a].light > 0.0 && w.mass[a].nap == NONE))
+}
+pub fn World.link(w: World, who: [u32; 8], count: u64) -> Links {
+    let l = Loom { v: [[0.0; 8]; 72] }
+    let (ia, ib) = ([0u32; 8], [0u32; 8])
+    for k in 0..count {
+        let j = who[k].to_u64()
+        ia[k] = w.joints[j].a
+        ib[k] = w.joints[j].b
+        let (a, b) = (ia[k].to_u64(), ib[k].to_u64())
+        l.body(0, k, w.mass[a])
+        l.body(11, k, w.mass[b])
+        l.way(22, k, w.mass[b].at.sub(w.mass[a].at))
+        l.way(25, k, w.joints[j].on_a)
+        l.way(28, k, w.joints[j].on_b)
+        for i in 0u64..3 { l.v[31 + i][k] = w.strains[j].get(i) }
+    }
+    let (ra, rb) = (l.three(25).turned(l.three(0), l.one(3)), l.three(28).turned(l.three(11), l.one(14)))
+    let (ma, mb, ba, bb) = (l.one(4), l.one(15), l.six(5), l.six(16))
+    let tiny = std.simd.f32x8.splat(1.0e-20)
+    let m = ma.add(mb).add(tiny)
+    let (p, q) = (round_arm(ba, ra), round_arm(bb, rb))
+    let (a, b, c, d, e, f) = (m.add(p[0]).add(q[0]), m.add(p[1]).add(q[1]), m.add(p[2]).add(q[2]), p[3].add(q[3]), p[4].add(q[4]), p[5].add(q[5]))
+    let (x, y, z) = (b.mul(c).sub(f.mul(f)), e.mul(f).sub(d.mul(c)), d.mul(f).sub(e.mul(b)))
+    let k = std.simd.f32x8.splat(1.0).div(a.mul(x).add(d.mul(y)).add(e.mul(z)))
+    Links { me: who, a: ia, b: ib, ma, mb, ia: ba, ib: bb, ra, rb, gap: l.three(22).add(rb).sub(ra), k: [x.mul(k), a.mul(c).sub(e.mul(e)).mul(k), a.mul(b).sub(d.mul(d)).mul(k), y.mul(k), z.mul(k), d.mul(e).sub(a.mul(f)).mul(k)], pull: l.three(31) }
+}
+/// What a body makes of a push at an arm r, without its weight.
+@inline(always)
+fn round_arm(m: [simd<f32, 8>; 6], r: Eight) -> [simd<f32, 8>; 6] {
+    let zero = std.simd.f32x8.splat(0.0)
+    let x = heavy(m, Eight { x: zero, y: r.z, z: r.y.neg() }).cross(r)
+    let y = heavy(m, Eight { x: r.z.neg(), y: zero, z: r.x }).cross(r)
+    let z = heavy(m, Eight { x: r.y, y: r.x.neg(), z: zero }).cross(r)
+    [x.x, y.y, z.z, x.y, x.z, y.z]
+}
+@inline(never)
+pub fn Links.warm(t: Links, flux: [Flux]) {
+    let (a, b) = (gather(flux, t.a), gather(flux, t.b))
+    scatter(flux, t.a, t.ma, a.v.sub(t.pull.by(t.ma)), a.w.sub(heavy(t.ia, t.ra.cross(t.pull))))
+    scatter(flux, t.b, t.mb, b.v.add(t.pull.by(t.mb)), b.w.add(heavy(t.ib, t.rb.cross(t.pull))))
+}
+@inline(never)
+pub fn Links.solve(mut t: Links, flux: [Flux], s: [f32; 3]) {
+    let (a, b) = (gather(flux, t.a), gather(flux, t.b))
+    let (rate, scale, ease) = (std.simd.f32x8.splat(s[0]), std.simd.f32x8.splat(s[1]), std.simd.f32x8.splat(s[2]))
+    let c = t.gap.add(b.at).sub(a.at).add(t.rb.turned(b.q, b.qw).sub(t.rb)).sub(t.ra.turned(a.q, a.qw).sub(t.ra))
+    let most = std.simd.f32x8.splat(CATCH).div(c.dot(c).add(std.simd.f32x8.splat(1.0e-12)).sqrt()).min(rate)
+    let v = b.v.add(b.w.cross(t.rb)).sub(a.v).sub(a.w.cross(t.ra)).add(c.by(most))
+    let p = heavy(t.k, v).by(scale.neg()).sub(t.pull.by(ease))
+    t.pull = t.pull.add(p)
+    scatter(flux, t.a, t.ma, a.v.sub(p.by(t.ma)), a.w.sub(heavy(t.ia, t.ra.cross(p))))
+    scatter(flux, t.b, t.mb, b.v.add(p.by(t.mb)), b.w.add(heavy(t.ib, t.rb.cross(p))))
+}
+pub fn Links.keep(t: Links, all: [Strain]) {
+    let p = [t.pull.x.to_array(), t.pull.y.to_array(), t.pull.z.to_array()]
+    for k in 0u64..8 {
+        if t.me[k] == NONE { break }
+        for i in 0u64..3 { all[t.me[k].to_u64()].set(i, p[i][k]) }
+    }
+}

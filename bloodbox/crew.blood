@@ -3,7 +3,7 @@
 namespace bloodbox
 
 /// What one worker has to itself. runs: for each colour, which of its presses, from and to.
-pub struct Crew { priv found: Vec<u32>, priv pairs: Vec<[u32; 3]>, priv presses: Vec<Press>, priv runs: Vec<[u32; 2]>, priv joints: Vec<Tether>, priv reins: Vec<[u32; 2]> }
+pub struct Crew { priv found: Vec<u32>, priv pairs: Vec<[u32; 3]>, priv presses: Vec<Press>, priv runs: Vec<[u32; 2]>, priv joints: Vec<Tether>, priv reins: Vec<[u32; 4]>, priv links: Vec<Links> }
 /// Numbers that any worker may add to.
 pub struct Heard { priv n: std.sync.Atomic<u64>, priv v: Vec<std.sync.Atomic<u32>> }
 pub fn Heard.new() -> Heard { Heard { n: std.sync.Atomic.new(0u64), v: [] } }
@@ -35,7 +35,7 @@ fn Bell.wait(b: Bell, mut round: u64, workers: u64) {
 
 fn World.crew_up(mut w: World, workers: u64) {
     w.crews.reserve(workers)
-    while w.crews.len() < workers { w.crews.push(Crew { found: [], pairs: [], presses: [], runs: [], joints: [], reins: [] }) }
+    while w.crews.len() < workers { w.crews.push(Crew { found: [], pairs: [], presses: [], runs: [], joints: [], reins: [], links: [] }) }
 }
 @inline
 fn World.tick(mut w: World, i: u64, from: u64) -> u64 {
@@ -151,6 +151,7 @@ fn Crew.work(mut c: Crew, w: World, bell: Bell, k: u64, many: u64, h: f32, dt: f
     let round: u64 = 0
     c.prepare(w, k, many, h)
     c.hitch(w, k, many, h)
+    let firm = softness(std.f32.min(60.0, 0.25 / h), 2.0, h)
     bell.wait(mut round, many)
     let (from, to) = (share(w.awake.len(), k, many), share(w.awake.len(), k + 1, many))
     for _ in 0..w.steps {
@@ -161,6 +162,7 @@ fn Crew.work(mut c: Crew, w: World, bell: Bell, k: u64, many: u64, h: f32, dt: f
         bell.wait(mut round, many)
         for r in 0..c.reins.len() {
             for j in c.reins[r][0]..c.reins[r][1] { c.joints[j.to_u64()].warm(w) }
+            for j in c.reins[r][2]..c.reins[r][3] { c.links[j.to_u64()].warm(w.flux) }
             bell.wait(mut round, many)
         }
         for r in 0..c.runs.len() {
@@ -169,6 +171,7 @@ fn Crew.work(mut c: Crew, w: World, bell: Bell, k: u64, many: u64, h: f32, dt: f
         }
         for r in 0..c.reins.len() {
             for j in c.reins[r][0]..c.reins[r][1] { c.joints[j.to_u64()].solve(w, h, true) }
+            for j in c.reins[r][2]..c.reins[r][3] { c.links[j.to_u64()].solve(w.flux, firm) }
             bell.wait(mut round, many)
         }
         for r in 0..c.runs.len() {
@@ -182,6 +185,7 @@ fn Crew.work(mut c: Crew, w: World, bell: Bell, k: u64, many: u64, h: f32, dt: f
             let r = c.reins.len() - 1 - s
             let (from, to) = (c.reins[r][0], c.reins[r][1])
             for j in from..to { c.joints[(from + to - 1 - j).to_u64()].solve(w, h, false) }
+            for j in c.reins[r][2]..c.reins[r][3] { c.links[j.to_u64()].solve(w.flux, [0.0, 1.0, 0.0]) }
             bell.wait(mut round, many)
         }
         for r in 0..c.runs.len() {
@@ -191,6 +195,7 @@ fn Crew.work(mut c: Crew, w: World, bell: Bell, k: u64, many: u64, h: f32, dt: f
     }
     for i in 0..c.presses.len() { c.presses[i].keep(w.echoes) }
     for j in c.joints { j.keep(w.strains.view_of()) }
+    for j in c.links { j.keep(w.strains.view_of()) }
 }
 /// How many joints are best solved one after the other in the order they were made, which carries a pull along a chain at once. More are shared out by colour.
 const IN_TURN: u64 = 1024
@@ -198,19 +203,38 @@ const IN_TURN: u64 = 1024
 fn Crew.hitch(mut c: Crew, w: World, k: u64, many: u64, h: f32) {
     c.joints.clear()
     c.reins.clear()
+    c.links.clear()
     if !w.ties { return }
     if w.joints.len() <= IN_TURN {
         if k == 0 { for j in 0..w.joints.len() { c.take(w, j, h) } }
-        c.reins.push([0, c.joints.len().to_u32()])
+        c.reins.push([0, c.joints.len().to_u32(), 0, 0])
         return
     }
     for q in 0..w.knots.len() {
         let n = w.knots[q].len()
         if n == 0 { continue }
-        let from = c.joints.len().to_u32()
+        let (from, begin) = (c.joints.len().to_u32(), c.links.len().to_u32())
         // the last is for those that found no colour
-        if q == LAST_COLOUR { if k == 0 { for j in w.knots[q] { c.take(w, j.to_u64(), h) } } } else { for i in share(n, k, many)..share(n, k + 1, many) { c.take(w, w.knots[q][i].to_u64(), h) } }
-        c.reins.push([from, c.joints.len().to_u32()])
+        if q == LAST_COLOUR { if k == 0 { for j in w.knots[q] { c.take(w, j.to_u64(), h) } } } else {
+            let (who, held) = ([NONE; 8], 0u64)
+            for i in share(n, k, many)..share(n, k + 1, many) {
+                let j = w.knots[q][i].to_u64()
+                if !w.joints[j].plain() {
+                    c.take(w, j, h)
+                    continue
+                }
+                if !w.up(w.joints[j]) { continue }
+                who[held] = j.to_u32()
+                held += 1
+                if held == 8 {
+                    c.links.push(w.link(who, 8))
+                    who = [NONE; 8]
+                    held = 0
+                }
+            }
+            if held > 0 { c.links.push(w.link(who, held)) }
+        }
+        c.reins.push([from, c.joints.len().to_u32(), begin, c.links.len().to_u32()])
     }
 }
 fn Crew.take(mut c: Crew, w: World, j: u64, h: f32) {

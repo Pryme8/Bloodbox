@@ -1,0 +1,85 @@
+/// Cars and walkers that do not roll or stand on a shape, but on a line that feels for the ground. Worked out once before each step: steadier than wheels with a body of their own, and they never catch on a seam.
+namespace bloodbox
+
+/// at: where the spring hangs on the car, from the place the car was added at. up: along the spring, axle: to the right, both in the car's space. wide: the wheel's radius. play: how far the spring
+/// gives. share: how much of the car it carries; of four wheels a quarter. side, grip: how well it holds across and along. drive: newtons forward. brake: newtons against rolling. steer: radians to the right.
+pub struct Tyre {
+    pub car: u32, pub at: V3, pub up: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }, pub axle: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 }, pub wide: f32, pub play: f32, pub share: f32 = 0.25, pub hertz: f32 = 2.5, pub damp: f32 = 0.6, pub side: f32 = 1.1, pub grip: f32 = 1.0
+    pub drive: f32 = 0.0, pub brake: f32 = 0.0, pub steer: f32 = 0.0, pub meets: u32 = 0xffff_ffff
+    /// What came of it: what it stands on, NONE in the air; where its hub is; how far it has rolled, radians; with how many newtons it presses; whether it slips.
+    pub on: u32 = 0xffff_ffff, pub hub: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, pub rolled: f32 = 0.0, pub load: f32 = 0.0, pub slips: bool = false
+}
+/// How a body moves at a place, and what it makes of a push there along n.
+fn World.pace(w: World, b: u32, at: V3) -> V3 { w.flux[b.to_u64()].speed().add(w.flux[b.to_u64()].spin().cross(at.sub(w.mass[b.to_u64()].at))) }
+fn World.ease_at(w: World, b: u32, at: V3, n: V3) -> f32 {
+    let x = at.sub(w.mass[b.to_u64()].at).cross(n)
+    w.mass[b.to_u64()].light + times(w.mass[b.to_u64()].bulk, x).dot(x)
+}
+/// Before each World.step, for every tyre.
+pub fn Tyre.roll(mut t: Tyre, mut w: World, dt: f32) {
+    let p = w.place(t.car)
+    let up = p.turn.rot(t.up)
+    let top = p.at.add(p.turn.rot(t.at))
+    t.on = NONE
+    t.load = 0.0
+    t.slips = false
+    t.hub = top.sub(up.mul(t.play))
+    if w.mass[t.car.to_u64()].light == 0.0 || w.asleep(t.car) { return }
+    let hit = w.first_but(top, up.mul(-1.0), t.play + t.wide, t.meets, t.car)
+    if hit is .Some(h) {
+        t.on = h.body
+        t.hub = top.sub(up.mul(h.far - t.wide))
+        let at = top.sub(up.mul(h.far))
+        let v = w.pace(t.car, at).sub(if h.body == 0 { v3(0.0, 0.0, 0.0) } else { w.pace(h.body, at) })
+        let weight = t.share / w.mass[t.car.to_u64()].light
+        let o = std.f32.TAU * t.hertz
+        // the spring, no harder than would stop it at once and throw it back
+        let push = std.f32.max(weight * (o * o * (t.play + t.wide - h.far) - 2.0 * t.damp * o * v.dot(h.out)), 0.0) * dt
+        push = std.f32.min(push, std.f32.max(0.0, 2.0 * weight * (1.0 - v.dot(h.out))))
+        t.load = push / dt
+        let axle = p.turn.rot(about(t.up, t.steer).rot(t.axle))
+        let ahead = axle.cross(h.out).unit()
+        let side = h.out.cross(ahead)
+        let fast = v.dot(ahead)
+        let across = 0.0 - v.dot(side) * t.share / w.ease_at(t.car, at, side)
+        let stop = std.f32.clamp(0.0 - fast * t.share / w.ease_at(t.car, at, ahead), 0.0 - t.brake * dt, t.brake * dt)
+        let along = t.drive * dt + stop
+        // both together no more than it holds
+        let (x, y) = (across / std.f32.max(t.side * push, 1.0e-9), along / std.f32.max(t.grip * push, 1.0e-9))
+        let much = std.f32.sqrt(x * x + y * y)
+        t.slips = much > 1.0
+        let k = if much > 1.0 { 1.0 / much } else { 1.0 }
+        let j = h.out.mul(push).add(side.mul(across * k)).add(ahead.mul(along * k))
+        w.kick(t.car.to_u64(), j, at.sub(w.mass[t.car.to_u64()].at))
+        if h.body != 0 && w.mass[h.body.to_u64()].light > 0.0 {
+            w.wake(h.body)
+            w.kick(h.body.to_u64(), j.mul(-1.0), at.sub(w.mass[h.body.to_u64()].at))
+        }
+        t.rolled += fast * dt / t.wide
+    } else { t.rolled += t.drive.signum() * dt * 10.0 }
+}
+/// Holds a body, such as someone who is not to fall over (Solid.steady), so high above the ground by a spring, and moves it towards a speed over ground with no more than `force` newtons. hold: how many
+/// newtons pull it down to ground that drops away. What it stands on, if anything. Before each World.step.
+pub fn World.hover(mut w: World, b: u32, high: f32, hertz: f32, hold: f32, go: V3, force: f32, dt: f32) -> Option<Met> requires b.to_u64() < w.mass.len() && b > 0 {
+    let i = b.to_u64()
+    if w.mass[i].light == 0.0 { return .None }
+    let at = w.mass[i].at
+    let hit = w.first_but(at, v3(0.0, -1.0, 0.0), high * 1.4, 0xffff_ffff, b)
+    let under = if hit is .Some(h) { if h.body == 0 { v3(0.0, 0.0, 0.0) } else { w.pace(h.body, at.sub(v3(0.0, h.far, 0.0))) } } else { v3(0.0, 0.0, 0.0) }
+    let v = w.flux[i].speed().sub(under)
+    let weight = 1.0 / w.mass[i].light
+    let want = v3(go.x - v.x, 0.0, go.z - v.z).mul(weight)
+    let j = if want.size() > force * dt { want.mul(force * dt / want.size()) } else { want }
+    if go.size() > 0.0 || v.size() > 0.05 { w.wake(b) }
+    if hit is .Some(h) {
+        let o = std.f32.TAU * hertz
+        let push = weight * (o * o * (high - h.far) - 2.0 * o * v.y) - w.pull.y * weight * w.mass[i].fall
+        j.y = std.f32.max(push, 0.0 - hold) * dt
+        if h.body != 0 && w.mass[h.body.to_u64()].light > 0.0 {
+            w.wake(h.body)
+            w.kick(h.body.to_u64(), j.mul(-1.0), at.sub(v3(0.0, h.far, 0.0)).sub(w.mass[h.body.to_u64()].at))
+        }
+    }
+    if !w.asleep(b) { w.kick(i, j, v3(0.0, 0.0, 0.0)) }
+    hit
+}

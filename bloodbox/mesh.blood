@@ -2,10 +2,12 @@
 namespace bloodbox
 
 /// bare: for each triangle a bit for each of its edges that stands out, so that one can knock against it. The others lie in a floor or in a hollow, and nothing that slides over them should feel them.
-pub struct Mesh { pub points: Vec<V3>, pub tris: Vec<[u32; 3]>, priv bare: Vec<u8>, priv tree: Hedge, pub low: V3, pub high: V3 }
+pub struct Mesh { pub points: Vec<V3>, pub tris: Vec<[u32; 3]>, priv bare: Vec<u8>, priv tree: Hedge, pub low: V3, pub high: V3, priv grid: Option<Grid> }
+/// Heights, `wide` to a row. Cell c has triangles 2c and 2c + 1; holes: cells that are not there.
+struct Grid { x: f32, z: f32, step: f32, wide: u64, deep: u64, heights: Vec<f32>, holes: Vec<bool> }
 
 pub fn Mesh.new(move points: Vec<V3>, move tris: Vec<[u32; 3]>) -> Mesh {
-    let m = Mesh { points, tris: [], bare: [], tree: Hedge.new(), low: v3(1.0e9, 1.0e9, 1.0e9), high: v3(-1.0e9, -1.0e9, -1.0e9) }
+    let m = Mesh { points, tris: [], bare: [], tree: Hedge.new(), low: v3(1.0e9, 1.0e9, 1.0e9), high: v3(-1.0e9, -1.0e9, -1.0e9), grid: .None }
     for t in tris { if m.points[t[1].to_u64()].sub(m.points[t[0].to_u64()]).cross(m.points[t[2].to_u64()].sub(m.points[t[0].to_u64()])).size() > 1.0e-9 { m.tris.push(t) } }
     // edges by their two ends; the same edge comes twice, once for each side
     let edges: Vec<(u64, u32)> = Vec.with_capacity<(u64, u32)>(m.tris.len() * 3)
@@ -38,36 +40,125 @@ pub fn Mesh.new(move points: Vec<V3>, move tris: Vec<[u32; 3]>) -> Mesh {
     }
     m
 }
-/// Hills: heights `wide` to a row, rows along x, the first at x, z, `step` metres apart.
+/// Hills: heights `wide` to a row, rows along x, the first at x, z, `step` metres apart. They stay heights, and are made triangles only where something comes near: 6 bytes for each height.
 pub fn Mesh.hills(x: f32, z: f32, step: f32, wide: u64, heights: [f32]) -> Mesh requires wide > 1 && heights.len() % wide == 0 && heights.len() > wide {
-    let (pts, tris): (Vec<V3>, Vec<[u32; 3]>) = ([], [])
     let deep = heights.len() / wide
-    for j in 0..deep { for i in 0..wide { pts.push(v3(x + i.to_f32() * step, heights[j * wide + i], z + j.to_f32() * step)) } }
-    for j in 0..deep - 1 { for i in 0..wide - 1 {
-        let a = (j * wide + i).to_u32()
-        let (b, c, d) = (a + 1, a + wide.to_u32(), a + wide.to_u32() + 1)
-        tris.push([a, c, b])
-        tris.push([b, c, d])
-    } }
-    Mesh.new(move pts, move tris)
+    let (low, high) = (heights[0], heights[0])
+    for h in heights {
+        low = std.f32.min(low, h)
+        high = std.f32.max(high, h)
+    }
+    let m = Mesh { points: [], tris: [], bare: [], tree: Hedge.new(), low: v3(x, low, z), high: v3(x + (wide - 1).to_f32() * step, high, z + (deep - 1).to_f32() * step), grid: .Some(Grid { x, z, step, wide, deep, heights: heights.to_vec(), holes: [] }) }
+    let count = (wide - 1) * (deep - 1) * 2
+    m.bare.reserve(count)
+    for t in 0..count {
+        let o = m.out(t)
+        let (c, odd) = (t / 2, t & 1 == 1)
+        let (i, j) = (c % (wide - 1), c / (wide - 1))
+        // over each edge, the corner of the next triangle that is not on it
+        let next: [(bool, u64, u64); 3] = if odd { [(true, i, j), (j + 2 < deep, i, j + 2), (i + 2 < wide, i + 2, j)] } else { [(i > 0, if i > 0 { i - 1 } else { 0 }, j + 1), (true, i + 1, j + 1), (j > 0, i + 1, if j > 0 { j - 1 } else { 0 })] }
+        let p = m.corner(t, 0)
+        let b: u8 = 0
+        for e in 0u64..3 {
+            let (there, u, v) = next[e]
+            if !there {
+                b = b | (1u8 << e.to_u8())
+                continue
+            }
+            let d = v3(x + u.to_f32() * step, heights[v * wide + u], z + v.to_f32() * step).sub(p)
+            if o.dot(d) < -0.01 * d.size() { b = b | (1u8 << e.to_u8()) }
+        }
+        m.bare.push(b)
+    }
+    m
+}
+/// Opens the cell at x, z: a shaft, the mouth of a cave. Do it before the mesh is given to the world.
+pub fn Mesh.hole(mut m: Mesh, x: f32, z: f32) {
+    let g = std.mem.replace(mut m.grid, Option<Grid>.None)
+    if g is .Some(k) {
+        if k.holes.len() == 0 { k.holes = Vec.filled((k.wide - 1) * (k.deep - 1), false) }
+        let (i, j) = (((x - k.x) / k.step).floor(), ((z - k.z) / k.step).floor())
+        if i >= 0.0 && j >= 0.0 && i.to_u64() + 1 < k.wide && j.to_u64() + 1 < k.deep { k.holes[j.to_u64() * (k.wide - 1) + i.to_u64()] = true }
+        m.grid = .Some(move k)
+    }
+}
+/// Corner i of triangle t.
+@inline
+pub fn Mesh.corner(m: Mesh, t: u64, i: u64) -> V3 {
+    if m.grid is .Some(g) {
+        let c = t / 2
+        let (x, z) = (c % (g.wide - 1), c / (g.wide - 1))
+        // near left, far left, near right; and near right, far left, far right
+        let (u, v) = if t & 1 == 0 { if i == 0 { (x, z) } else if i == 1 { (x, z + 1) } else { (x + 1, z) } } else { if i == 0 { (x + 1, z) } else if i == 1 { (x, z + 1) } else { (x + 1, z + 1) } }
+        return v3(g.x + u.to_f32() * g.step, g.heights[v * g.wide + u], g.z + v.to_f32() * g.step)
+    }
+    m.points[m.tris[t][i].to_u64()]
 }
 pub fn Mesh.out(m: Mesh, t: u64) -> V3 {
-    let k = m.tris[t]
-    let a = m.points[k[0].to_u64()]
-    m.points[k[1].to_u64()].sub(a).cross(m.points[k[2].to_u64()].sub(a)).unit()
+    let a = m.corner(t, 0)
+    m.corner(t, 1).sub(a).cross(m.corner(t, 2).sub(a)).unit()
 }
-pub fn Mesh.slip(m: Mesh, t: u64) -> Hull { Hull.slip(m.points[m.tris[t][0].to_u64()], m.points[m.tris[t][1].to_u64()], m.points[m.tris[t][2].to_u64()]) }
+pub fn Mesh.slip(m: Mesh, t: u64) -> Hull { Hull.slip(m.corner(t, 0), m.corner(t, 1), m.corner(t, 2)) }
 pub fn Mesh.bare_of(m: Mesh, t: u64) -> u8 { m.bare[t] }
-pub fn Mesh.find(m: Mesh, low: V3, high: V3, mut out: Vec<u32>) { m.tree.find(low, high, mut out) }
+pub fn Mesh.find(m: Mesh, low: V3, high: V3, mut out: Vec<u32>) {
+    if m.grid is .Some(g) {
+        let (a, b) = (std.f32.max((low.x - g.x) / g.step, 0.0), std.f32.min((high.x - g.x) / g.step, (g.wide - 2).to_f32() + 0.999))
+        let (c, d) = (std.f32.max((low.z - g.z) / g.step, 0.0), std.f32.min((high.z - g.z) / g.step, (g.deep - 2).to_f32() + 0.999))
+        if a > b || c > d { return }
+        for j in c.to_u64()..d.to_u64() + 1 { for i in a.to_u64()..b.to_u64() + 1 { g.cell(i, j, low.y, high.y, mut out) } }
+        return
+    }
+    m.tree.find(low, high, mut out)
+}
+fn Grid.cell(g: Grid, i: u64, j: u64, low: f32, high: f32, mut out: Vec<u32>) {
+    let c = j * (g.wide - 1) + i
+    if g.holes.len() > 0 && g.holes[c] { return }
+    let k = j * g.wide + i
+    let (p, q, r, s) = (g.heights[k], g.heights[k + 1], g.heights[k + g.wide], g.heights[k + g.wide + 1])
+    let (a, b) = (std.f32.min(q, r), std.f32.max(q, r))
+    if std.f32.min(a, p) <= high && std.f32.max(b, p) >= low { out.push((c * 2).to_u32()) }
+    if std.f32.min(a, s) <= high && std.f32.max(b, s) >= low { out.push((c * 2 + 1).to_u32()) }
+}
+/// Every triangle a line may go through: of hills, cell by cell along it.
+fn Mesh.along(m: Mesh, from: V3, way: V3, far: f32, mut out: Vec<u32>) {
+    if m.grid is .Some(g) {
+        let (ox, oz, dx, dz) = ((from.x - g.x) / g.step, (from.z - g.z) / g.step, way.x / g.step, way.z / g.step)
+        let (wide, deep) = ((g.wide - 1).to_f32(), (g.deep - 1).to_f32())
+        // the stretch of it that is over them
+        let (t, end) = (0.0f32, far)
+        for (o, d, l) in [(ox, dx, wide), (oz, dz, deep)] {
+            if d.abs() < 1.0e-9 {
+                if o < 0.0 || o > l { return }
+                continue
+            }
+            let (a, b) = ((0.0 - o) / d, (l - o) / d)
+            t = std.f32.max(t, std.f32.min(a, b))
+            end = std.f32.min(end, std.f32.max(a, b))
+        }
+        if t > end { return }
+        let (i, j) = (std.f32.clamp((ox + dx * t).floor(), 0.0, wide - 1.0), std.f32.clamp((oz + dz * t).floor(), 0.0, deep - 1.0))
+        while t <= end {
+            let (nx, nz) = (if dx > 1.0e-9 { (i + 1.0 - ox) / dx } else if dx < -1.0e-9 { (i - ox) / dx } else { 1.0e30 }, if dz > 1.0e-9 { (j + 1.0 - oz) / dz } else if dz < -1.0e-9 { (j - oz) / dz } else { 1.0e30 })
+            let next = std.f32.min(std.f32.min(nx, nz), end)
+            let (a, b) = (from.y + way.y * t, from.y + way.y * next)
+            g.cell(i.to_u64(), j.to_u64(), std.f32.min(a, b) - 0.001, std.f32.max(a, b) + 0.001, mut out)
+            if next >= end { return }
+            if nx <= nz { i += if dx > 0.0 { 1.0 } else { -1.0 } } else { j += if dz > 0.0 { 1.0 } else { -1.0 } }
+            if i < 0.0 || j < 0.0 || i >= wide || j >= deep { return }
+            t = std.f32.max(t, next)
+        }
+        return
+    }
+    m.tree.along(from, way, far, mut out)
+}
 /// Where a line goes into it, from the front of a triangle.
 pub fn Mesh.meets(m: Mesh, from: V3, way: V3, far: f32) -> Option<(f32, V3)> {
     let near: Vec<u32> = []
-    m.tree.along(from, way, far, mut near)
+    m.along(from, way, far, mut near)
     let (best, out, hit) = (far, way, false)
     for t in near {
-        let k = m.tris[t.to_u64()]
-        let a = m.points[k[0].to_u64()]
-        let (e, f) = (m.points[k[1].to_u64()].sub(a), m.points[k[2].to_u64()].sub(a))
+        let a = m.corner(t.to_u64(), 0)
+        let (e, f) = (m.corner(t.to_u64(), 1).sub(a), m.corner(t.to_u64(), 2).sub(a))
         let n = e.cross(f)
         let d = 0.0 - way.dot(n)
         if d <= 0.0 { continue }
@@ -75,8 +166,9 @@ pub fn Mesh.meets(m: Mesh, from: V3, way: V3, far: f32) -> Option<(f32, V3)> {
         let s = o.dot(n) / d
         if s < 0.0 || s >= best { continue }
         let q = o.cross(way)
-        let (u, v) = (0.0 - f.dot(q) / d, e.dot(q) / d)
-        if u < 0.0 || v < 0.0 || u + v > 1.0 { continue }
+        let (u, v) = (f.dot(q) / d, 0.0 - e.dot(q) / d)
+        // a hair wider than it is, or a line right on a seam would slip between two
+        if u < -1.0e-5 || v < -1.0e-5 || u + v > 1.000_01 { continue }
         best = s
         out = n
         hit = true
