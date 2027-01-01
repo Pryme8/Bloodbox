@@ -70,3 +70,27 @@ pub fn Turn.toward(a: Turn, b: Turn, k: f32) -> Turn {
     let l = 1.0 / std.f32.sqrt(x * x + y * y + z * z + w * w)
     Turn { x: x * l, y: y * l, z: z * l, w: w * l }
 }
+
+/// Where something is in the whole world, as exact as it can be: a hair's breadth at a thousand kilometres. What is near each other is told apart by V3.
+@derive(Copy)
+pub struct Spot { pub x: f64, pub y: f64, pub z: f64 }
+pub fn spot(x: f64, y: f64, z: f64) -> Spot { Spot { x, y, z } }
+@inline
+pub fn Spot.add(a: Spot, b: V3) -> Spot { Spot { x: a.x + b.x.to_f64(), y: a.y + b.y.to_f64(), z: a.z + b.z.to_f64() } }
+/// The way from b to a.
+@inline
+pub fn Spot.sub(a: Spot, b: Spot) -> V3 { v3((a.x - b.x).to_f32(), (a.y - b.y).to_f32(), (a.z - b.z).to_f32()) }
+/// The same for one that is known as three short numbers.
+@inline
+pub fn Spot.less(a: Spot, b: V3) -> V3 { v3((b.x.to_f64() - a.x).to_f32(), (b.y.to_f64() - a.y).to_f32(), (b.z.to_f64() - a.z).to_f32()) }
+/// A box about it as the trees have it, in short numbers: never smaller than it is.
+@inline
+pub fn Spot.box(a: Spot, low: V3, high: V3) -> (V3, V3) {
+    let (l, h) = (a.add(low), a.add(high))
+    (v3(under(l.x), under(l.y), under(l.z)), v3(0.0 - under(0.0 - h.x), 0.0 - under(0.0 - h.y), 0.0 - under(0.0 - h.z)))
+}
+@inline
+fn under(x: f64) -> f32 {
+    let f = x.to_f32()
+    f - f.abs() * 1.2e-7
+}

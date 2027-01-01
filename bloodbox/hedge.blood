@@ -59,17 +59,6 @@ pub fn Hedge.moved(mut h: Hedge, k: u32, low: V3, high: V3) {
     h.twigs[t].high = high
     h.loose += 1
 }
-/// Everything in it goes along with the world.
-pub fn Hedge.shift(mut h: Hedge, by: V3) {
-    for i in 0..h.low.len() {
-        h.low[i] = h.low[i].add(by)
-        h.high[i] = h.high[i].add(by)
-    }
-    for i in 0..h.twigs.len() {
-        h.twigs[i].low = h.twigs[i].low.add(by)
-        h.twigs[i].high = h.twigs[i].high.add(by)
-    }
-}
 /// Before it is asked anything.
 pub fn Hedge.ready(mut h: Hedge) {
     if h.fresh.len() > 32 || h.gone * 4 > h.items.len() + 64 || h.worn > h.items.len() * 6 + 64 { h.plant() } else if h.loose > 0 {
@@ -167,9 +156,11 @@ pub fn Hedge.find(h: Hedge, low: V3, high: V3, mut out: Vec<u32>) {
     }
 }
 /// The same for all that a line goes through.
-pub fn Hedge.along(h: Hedge, from: V3, way: V3, far: f32, mut out: Vec<u32>) {
+/// slack: how much larger every box is taken to be.
+pub fn Hedge.along(h: Hedge, from: V3, way: V3, far: f32, slack: f32, mut out: Vec<u32>) {
+    let s = v3(slack, slack, slack)
     let one = v3(1.0 / (if way.x.abs() < 1.0e-12 { 1.0e-12 } else { way.x }), 1.0 / (if way.y.abs() < 1.0e-12 { 1.0e-12 } else { way.y }), 1.0 / (if way.z.abs() < 1.0e-12 { 1.0e-12 } else { way.z }))
-    for k in h.fresh { if threads(h.low[k.to_u64()], h.high[k.to_u64()], from, one, far) { out.push(k) } }
+    for k in h.fresh { if threads(h.low[k.to_u64()].sub(s), h.high[k.to_u64()].add(s), from, one, far) { out.push(k) } }
     if h.twigs.len() == 0 { return }
     let todo: [u32; 96] = [0; 96]
     let n: u64 = 1
@@ -177,7 +168,7 @@ pub fn Hedge.along(h: Hedge, from: V3, way: V3, far: f32, mut out: Vec<u32>) {
         n -= 1
         let t = h.twigs[todo[n].to_u64()]
         if t.item == NONE && t.first == NONE { continue }
-        if !threads(t.low, t.high, from, one, far) { continue }
+        if !threads(t.low.sub(s), t.high.add(s), from, one, far) { continue }
         if t.first == NONE {
             out.push(t.item)
             continue

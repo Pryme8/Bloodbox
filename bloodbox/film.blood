@@ -1,0 +1,471 @@
+/// Every call that changed a world, written down, to go through it all again: what somebody did to make a bug, a race against one's own ghost, a game seen from elsewhere. It is a few numbers a call and not
+/// where things were, so an hour is small; and as a world comes to the same numbers on any count of threads, it all comes out as it was, to the last bit. Showing.strayed says whether it did.
+///   w.film_begin()                  on a new world, before anything is put in it
+///   let all = w.film.bytes()        to keep or send
+///   let p = Showing.of(all) ?? ...; let w = World.new(); while p.step(mut w) { draw(w) }
+/// What you ask of a world is not in it, as that changes nothing. Of what you change in World by hand it knows the joints, skins, pull, steps, loud, blend, sleeps and tears, of a body fall, drag, spin_drag, naps
+/// and tag, and of its shapes kin, layer, meets, grip, spring, roll, belt and skin.
+namespace bloodbox
+
+pub struct Film { pub words: Vec<u32>, priv on: bool, priv origin: Spot, priv joints: Vec<[u32; 46]>, priv masses: Vec<[u32; 6]>, priv parts: Vec<[u32; 10]>, priv rules: [u32; 8], priv skins: Vec<[u32; 6]>, priv mixed: bool }
+fn Film.new() -> Film { Film { words: [], on: false, origin: spot(0.0, 0.0, 0.0), joints: [], masses: [], parts: [], rules: [0; 8], skins: [], mixed: false } }
+/// Begins to write. Only for a world that nothing has been put in yet; World.film_begin says no otherwise.
+pub fn World.film_begin(mut w: World) -> bool {
+    if w.mass.len() > 1 || w.beat > 0 || w.meshes.len() > 0 || w.hulls.len() > 0 { return false }
+    w.film = Film.new()
+    w.film.on = true
+    true
+}
+/// Writes no more. What there is stays.
+pub fn World.film_end(mut w: World) { w.film.on = false }
+
+const MAGIC: u32 = 0x424c_4601
+/// To keep in a file.
+pub fn Film.bytes(f: Film) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(f.words.len() * 4 + 8)
+    let sum: u32 = 7
+    put(mut out, MAGIC)
+    for x in f.words {
+        put(mut out, x)
+        sum = (sum ^ x).wrapping_mul(0x0100_0193)
+    }
+    put(mut out, sum)
+    out
+}
+priv fn put(mut out: Vec<u8>, x: u32) { for i in 0u32..4 { out.push(((x >> (i * 8)) & 255).to_u8()) } }
+
+const ADD: u32 = 1
+const PART: u32 = 2
+const HULL: u32 = 3
+const MESH: u32 = 4
+const REMOVE: u32 = 5
+const SPEED: u32 = 6
+const PUT: u32 = 7
+const CARRY: u32 = 8
+const WAKE: u32 = 9
+const JOIN: u32 = 10
+const UNTIE: u32 = 11
+const IGNORE: u32 = 12
+const ORIGIN: u32 = 13
+const LAYERS: u32 = 14
+const SURFACE: u32 = 15
+const RESIZE: u32 = 16
+const DROP: u32 = 17
+const PIN: u32 = 18
+const FREE: u32 = 19
+const HIDE: u32 = 20
+const SHOW: u32 = 21
+const JUDGE: u32 = 22
+const WATER: u32 = 23
+const WIND: u32 = 24
+const STEP: u32 = 25
+const SUM: u32 = 26
+const TETHER: u32 = 27
+const BODY: u32 = 28
+const SHAPE: u32 = 29
+const RULES: u32 = 30
+const SKINS: u32 = 31
+const RIDES: u32 = 32
+
+/// The beginning of a call, if it is being written.
+fn World.say(mut w: World, what: u32) -> bool {
+    if !w.film.on { return false }
+    let (a, b) = (w.origin, w.film.origin)
+    if a.x != b.x || a.y != b.y || a.z != b.z {
+        w.film.origin = a
+        w.film.u(ORIGIN)
+        w.film.spot(a)
+    }
+    w.film.u(what)
+    true
+}
+fn Film.u(mut f: Film, x: u32) { f.words.push(x) }
+fn Film.f(mut f: Film, x: f32) { f.words.push(x.to_bits()) }
+fn Film.v(mut f: Film, x: V3) { for k in [x.x, x.y, x.z] { f.words.push(k.to_bits()) } }
+fn Film.q(mut f: Film, x: Turn) { for k in [x.x, x.y, x.z, x.w] { f.words.push(k.to_bits()) } }
+fn Film.spot(mut f: Film, s: Spot) { for x in [s.x, s.y, s.z] {
+    f.words.push((x.to_bits() & 0xffff_ffff).to_u32())
+    f.words.push((x.to_bits() >> 32).to_u32())
+} }
+fn Film.small(mut f: Film, all: [u8]) {
+    f.u(all.len().to_u32())
+    let (x, n) = (0u32, 0u32)
+    for b in all {
+        x = x | (b.to_u32() << (n * 8))
+        n += 1
+        if n == 4 {
+            f.u(x)
+            x = 0
+            n = 0
+        }
+    }
+    if n > 0 { f.u(x) }
+}
+const FORMS: [Form; 5] = [.Box, .Ball, .Rod, .Hull, .Mesh]
+const JOINS: [Joins; 9] = [.Hold, .Ball, .Hinge, .Rope, .Slide, .Pull, .Upright, .Motor, .Lock]
+const BLENDS: [Blend; 4] = [.Root, .Least, .Most, .Both]
+priv fn joins_no(how: Joins) -> u32 { for i in 0u64..9 { if JOINS[i] == how { break i.to_u32() } } else { 0 } }
+fn Film.solid(mut f: Film, s: Solid) {
+    f.v(s.at)
+    f.q(s.turn)
+    f.u(for i in 0u64..5 { if FORMS[i] == s.form { break i.to_u32() } } else { 0 })
+    f.v(s.half)
+    for x in [s.weight, s.grip, s.spring, s.roll, s.fall, s.drag, s.spin_drag] { f.f(x) }
+    for x in [s.kin, s.layer, s.meets, s.shape, s.skin, (s.tag & 0xffff_ffff).to_u32(), (s.tag >> 32).to_u32()] { f.u(x) }
+    f.u((if s.sense { 1 } else { 0 }) | (if s.tells { 2 } else { 0 }) | (if s.asks { 4 } else { 0 }) | (if s.steady { 8 } else { 0 }) | (if s.naps { 16 } else { 0 }))
+    f.v(s.belt)
+    f.v(s.one_way)
+}
+fn Film.hull(mut f: Film, h: Hull) {
+    for x in [h.n, h.side_count, h.edge_count] { f.u(x) }
+    for i in 0..h.n.to_u64() { f.v(h.points[i]) }
+    for i in 0..h.side_count.to_u64() {
+        f.v(h.sides[i].out)
+        f.f(h.sides[i].off)
+        f.u(h.sides[i].from)
+        f.u(h.sides[i].count)
+    }
+    f.small(h.ring)
+    for i in 0..h.edge_count.to_u64() { f.u(h.edges[i][0].to_u32() | (h.edges[i][1].to_u32() << 8) | (h.edges[i][2].to_u32() << 16) | (h.edges[i][3].to_u32() << 24)) }
+    f.v(h.mid)
+    f.v(h.half)
+    f.f(h.volume)
+    for x in h.turns { f.f(x) }
+}
+fn Film.ride(mut f: Film, r: Ride) {
+    f.u(r.body)
+    f.u(r.ground)
+    for p in [r.n, r.x, r.y, r.ra, r.rb, r.go] { f.v(p) }
+    for x in [r.stiff, r.slow, r.most, r.hold, r.off, r.room, r.side, r.grip, r.drive, r.brake, r.drag, r.force, r.push, r.bump, r.along, r.across, r.halt] { f.f(x) }
+    f.u(if r.feet { 1 } else { 0 })
+}
+priv fn Tether.knobs(t: Tether) -> [u32; 46] {
+    let (x, y, z) = (t.home.x.to_bits(), t.home.y.to_bits(), t.home.z.to_bits())
+    [joins_no(t.how), t.locks, t.on_a.x.to_bits(), t.on_a.y.to_bits(), t.on_a.z.to_bits(), t.on_b.x.to_bits(), t.on_b.y.to_bits(), t.on_b.z.to_bits(), t.turn.x.to_bits(), t.turn.y.to_bits(), t.turn.z.to_bits(), t.turn.w.to_bits(), t.way.x.to_bits(), t.way.y.to_bits(), t.way.z.to_bits(), t.least.to_bits(), t.most.to_bits(), t.long.to_bits(), t.drive.to_bits(), t.force.to_bits(), t.breaks.to_bits(), t.hertz.to_bits(), t.damp.to_bits(), t.aim.to_bits(), t.go.x.to_bits(), t.go.y.to_bits(), t.go.z.to_bits(), t.whirl.x.to_bits(), t.whirl.y.to_bits(), t.whirl.z.to_bits(), t.torque.to_bits(), t.twist_least.to_bits(), t.twist_most.to_bits(), t.pose.x.to_bits(), t.pose.y.to_bits(), t.pose.z.to_bits(), t.pose.w.to_bits(), (x & 0xffff_ffff).to_u32(), (x >> 32).to_u32(), (y & 0xffff_ffff).to_u32(), (y >> 32).to_u32(), (z & 0xffff_ffff).to_u32(), (z >> 32).to_u32(), 0, 0, 0]
+}
+priv fn Mass.knobs(m: Mass) -> [u32; 6] { [m.fall.to_bits(), m.drag.to_bits(), m.spin_drag.to_bits(), if m.naps { 1 } else { 0 }, (m.tag & 0xffff_ffff).to_u32(), (m.tag >> 32).to_u32()] }
+priv fn Part.knobs(p: Part) -> [u32; 10] { [p.kin, p.layer, p.meets, p.skin, p.grip.to_bits(), p.spring.to_bits(), p.roll.to_bits(), p.belt.x.to_bits(), p.belt.y.to_bits(), p.belt.z.to_bits()] }
+priv fn Skin.knobs(s: Skin) -> [u32; 6] { [s.grip.to_bits(), s.spring.to_bits(), s.roll.to_bits(), s.belt.x.to_bits(), s.belt.y.to_bits(), s.belt.z.to_bits()] }
+priv fn World.rules(w: World) -> [u32; 8] { [w.pull.x.to_bits(), w.pull.y.to_bits(), w.pull.z.to_bits(), w.steps, w.loud.to_bits(), for i in 0u64..4 { if BLENDS[i] == w.blend { break i.to_u32() } } else { 0 }, if w.sleeps { 1 } else { 0 }, if w.tears { 1 } else { 0 }] }
+/// Numbers that are used again must be written again.
+fn Film.again(mut f: Film, body: u32, part: u32) {
+    if !f.on { return }
+    if body.to_u64() < f.masses.len() { f.masses[body.to_u64()] = [NONE; 6] }
+    if part.to_u64() < f.parts.len() { f.parts[part.to_u64()] = [NONE; 10] }
+}
+/// What was changed by hand since the last time.
+fn World.say_changes(mut w: World) {
+    if !w.film.on { return }
+    let r = w.rules()
+    if r != w.film.rules {
+        w.film.rules = r
+        w.film.u(RULES)
+        for x in r { w.film.u(x) }
+    }
+    let other = w.film.mixed || w.skins.len() != w.film.skins.len() || (for i in 0..w.skins.len() { if w.skins[i].knobs() != w.film.skins[i] { break true } } else { false })
+    if other {
+        w.film.mixed = false
+        w.film.skins.clear()
+        w.film.u(SKINS)
+        w.film.u(w.skins.len().to_u32())
+        for i in 0..w.skins.len() {
+            let k = w.skins[i].knobs()
+            w.film.skins.push(k)
+            for x in k { w.film.u(x) }
+        }
+        w.film.u(w.mixed.len().to_u32())
+        for i in 0..w.mixed.len() {
+            w.film.f(w.mixed[i].0)
+            w.film.f(w.mixed[i].1)
+        }
+    }
+    for i in 0..w.mass.len() {
+        if i >= w.film.masses.len() { w.film.masses.push([NONE; 6]) }
+        let k = w.mass[i].knobs()
+        if k == w.film.masses[i] { continue }
+        w.film.masses[i] = k
+        w.film.u(BODY)
+        w.film.u(i.to_u32())
+        for x in k { w.film.u(x) }
+    }
+    for i in 0..w.parts.len() {
+        if i >= w.film.parts.len() { w.film.parts.push([NONE; 10]) }
+        let k = w.parts[i].knobs()
+        if k == w.film.parts[i] { continue }
+        w.film.parts[i] = k
+        w.film.u(SHAPE)
+        w.film.u(i.to_u32())
+        for x in k { w.film.u(x) }
+    }
+    for i in 0..w.joints.len() {
+        if i >= w.film.joints.len() { w.film.joints.push([NONE; 46]) }
+        let k = w.joints[i].knobs()
+        if k == w.film.joints[i] { continue }
+        w.film.joints[i] = k
+        w.film.u(TETHER)
+        w.film.u(i.to_u32())
+        for x in k { w.film.u(x) }
+    }
+}
+fn World.say_step(mut w: World, dt: f32) {
+    if !w.film.on { return }
+    w.say_changes()
+    if w.rides.len() > 0 {
+        let _ = w.say(RIDES)
+        w.film.u(w.rides.len().to_u32())
+        for i in 0..w.rides.len() { w.film.ride(w.rides[i]) }
+    }
+    if w.say(STEP) { w.film.f(dt) }
+}
+fn World.say_sum(mut w: World) { if w.film.on {
+    let s = w.sum()
+    w.film.u(SUM)
+    w.film.u(((s ^ (s >> 32)) & 0xffff_ffff).to_u32())
+} }
+
+/// A film on its way through. steps: how many have been seen. strayed: after which step the world first was not as it had been, 0 if it always was.
+pub struct Showing { priv words: Vec<u32>, priv at: u64, pub steps: u64, pub strayed: u64 }
+/// Nothing if these are not the bytes of a film, or not all of them.
+pub fn Showing.of(all: [u8]) -> Option<Showing> {
+    if all.len() < 8 || all.len() % 4 != 0 { return .None }
+    let words: Vec<u32> = Vec.with_capacity<u32>(all.len() / 4)
+    for i in 0..all.len() / 4 { words.push(all[i * 4].to_u32() | (all[i * 4 + 1].to_u32() << 8) | (all[i * 4 + 2].to_u32() << 16) | (all[i * 4 + 3].to_u32() << 24)) }
+    let sum: u32 = 7
+    for i in 1..words.len() - 1 { sum = (sum ^ words[i]).wrapping_mul(0x0100_0193) }
+    if words[0] != MAGIC || words[words.len() - 1] != sum { return .None }
+    let _ = words.pop() ?? 0
+    .Some(Showing { words, at: 1, steps: 0, strayed: 0 })
+}
+fn Showing.u(mut s: Showing) -> u32 {
+    s.at += 1
+    s.words[s.at - 1]
+}
+fn Showing.f(mut s: Showing) -> f32 { std.f32.from_bits(s.u()) }
+fn Showing.v(mut s: Showing) -> V3 {
+    let (x, y) = (s.f(), s.f())
+    v3(x, y, s.f())
+}
+fn Showing.q(mut s: Showing) -> Turn {
+    let (x, y, z) = (s.f(), s.f(), s.f())
+    Turn { x, y, z, w: s.f() }
+}
+priv fn Showing.d(mut s: Showing) -> f64 {
+    let low = s.u().to_u64()
+    std.f64.from_bits(low | (s.u().to_u64() << 32))
+}
+fn Showing.spot(mut s: Showing) -> Spot {
+    let (x, y) = (s.d(), s.d())
+    spot(x, y, s.d())
+}
+fn Showing.small(mut s: Showing) -> Vec<u8> {
+    let n = s.u().to_u64()
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    for i in 0..n { out.push(((s.words[s.at + i / 4] >> ((i % 4).to_u32() * 8)) & 255).to_u8()) }
+    s.at += (n + 3) / 4
+    out
+}
+fn Showing.solid(mut s: Showing) -> Solid {
+    let (at, turn) = (s.v(), s.q())
+    let form = FORMS[s.u().to_u64()]
+    let half = s.v()
+    let (weight, grip, spring, roll, fall, drag, spin_drag) = (s.f(), s.f(), s.f(), s.f(), s.f(), s.f(), s.f())
+    let (kin, layer, meets, shape, skin) = (s.u(), s.u(), s.u(), s.u(), s.u())
+    let low = s.u().to_u64()
+    let tag = low | (s.u().to_u64() << 32)
+    let yes = s.u()
+    let belt = s.v()
+    Solid { at, turn, form, half, weight, grip, spring, roll, fall, drag, spin_drag, kin, layer, meets, shape, skin, tag, sense: yes & 1 != 0, tells: yes & 2 != 0, asks: yes & 4 != 0, steady: yes & 8 != 0, naps: yes & 16 != 0, belt, one_way: s.v() }
+}
+fn Showing.hull(mut s: Showing) -> Hull {
+    let h = Hull.empty()
+    h.n = s.u()
+    h.side_count = s.u()
+    h.edge_count = s.u()
+    for i in 0..h.n.to_u64() { h.points[i] = s.v() }
+    for i in 0..h.side_count.to_u64() {
+        h.sides[i].out = s.v()
+        h.sides[i].off = s.f()
+        h.sides[i].from = s.u()
+        h.sides[i].count = s.u()
+    }
+    let ring = s.small()
+    for i in 0..ring.len() { h.ring[i] = ring[i] }
+    for i in 0..h.edge_count.to_u64() {
+        let x = s.u()
+        h.edges[i] = [(x & 255).to_u8(), ((x >> 8) & 255).to_u8(), ((x >> 16) & 255).to_u8(), (x >> 24).to_u8()]
+    }
+    h.mid = s.v()
+    h.half = s.v()
+    h.volume = s.f()
+    for i in 0u64..6 { h.turns[i] = s.f() }
+    h
+}
+fn Showing.ride(mut s: Showing) -> Ride {
+    let (body, ground) = (s.u(), s.u())
+    let (n, x, y, ra, rb, go) = (s.v(), s.v(), s.v(), s.v(), s.v(), s.v())
+    let (stiff, slow, most, hold, off, room, side, grip) = (s.f(), s.f(), s.f(), s.f(), s.f(), s.f(), s.f(), s.f())
+    let (drive, brake, drag, force, push, bump, along, across, halt) = (s.f(), s.f(), s.f(), s.f(), s.f(), s.f(), s.f(), s.f(), s.f())
+    Ride { body, ground, n, x, y, ra, rb, stiff, slow, most, hold, off, room, side, grip, drive, brake, drag, feet: s.u() == 1, go, force, push, bump, along, across, halt, slips: false, mn: 0.0, mx: 0.0, my: 0.0 }
+}
+/// Goes on to after the next step, in a world that was new when it began. Says whether there was one.
+pub fn Showing.step(mut s: Showing, mut w: World) -> bool {
+    while s.at < s.words.len() {
+        let what = s.u()
+        match what {
+            ADD => {
+                let _ = w.add(s.solid())
+            }
+            PART => {
+                let b = s.u()
+                let (at, turn) = (s.v(), s.q())
+                let _ = w.part(b, s.solid(), at, turn)
+            }
+            HULL => {
+                let _ = w.hull(s.hull())
+            }
+            MESH => {
+                let _ = w.mesh(Mesh.read(mut s))
+            }
+            REMOVE => w.remove(s.u())
+            SPEED => {
+                let (b, v) = (s.u(), s.v())
+                w.set_speed(b, v, s.v())
+            }
+            PUT => {
+                let (b, at) = (s.u(), s.v())
+                w.put(b, at, s.q())
+            }
+            CARRY => {
+                let (b, at, turn) = (s.u(), s.v(), s.q())
+                w.carry(b, at, turn, s.f())
+            }
+            WAKE => w.wake(s.u())
+            JOIN => {
+                let how = JOINS[s.u().to_u64()]
+                let (a, b, at) = (s.u(), s.u(), s.v())
+                let _ = w.join(how, a, b, at, s.v())
+            }
+            UNTIE => w.untie(s.u().to_u64())
+            IGNORE => {
+                let a = s.u()
+                w.ignore(a, s.u())
+            }
+            ORIGIN => { w.origin = s.spot() }
+            LAYERS => {
+                let (b, layer) = (s.u(), s.u())
+                w.set_layers(b, layer, s.u())
+            }
+            SURFACE => {
+                let (b, grip) = (s.u(), s.f())
+                w.set_surface(b, grip, s.f())
+            }
+            RESIZE => {
+                let k = s.u()
+                w.resize(k, s.v())
+            }
+            DROP => w.drop_part(s.u())
+            PIN => w.pin(s.u())
+            FREE => {
+                let b = s.u()
+                w.free(b, s.f())
+            }
+            HIDE => w.hide(s.u())
+            SHOW => w.show(s.u())
+            JUDGE => { for _ in 0..s.u() {
+                let t = s.u().to_u64()
+                w.touches[t].muted = s.u() == 1
+            } }
+            WATER => {
+                let (level, thick, flow) = (s.f(), s.f(), s.v())
+                w.water(level, thick, flow, s.f())
+            }
+            WIND => {
+                let blows = s.v()
+                w.wind(blows, s.f())
+            }
+            STEP => {
+                w.step(s.f())
+                s.steps += 1
+                if s.at < s.words.len() && s.words[s.at] == SUM {
+                    s.at += 1
+                    let h = w.sum()
+                    if s.u() != ((h ^ (h >> 32)) & 0xffff_ffff).to_u32() && s.strayed == 0 { s.strayed = s.steps }
+                }
+                return true
+            }
+            TETHER => s.tether(mut w)
+            BODY => {
+                let i = s.u().to_u64()
+                w.mass[i].fall = s.f()
+                w.mass[i].drag = s.f()
+                w.mass[i].spin_drag = s.f()
+                w.mass[i].naps = s.u() == 1
+                let low = s.u().to_u64()
+                w.mass[i].tag = low | (s.u().to_u64() << 32)
+            }
+            SHAPE => {
+                let i = s.u().to_u64()
+                w.parts[i].kin = s.u()
+                w.parts[i].layer = s.u()
+                w.parts[i].meets = s.u()
+                w.parts[i].skin = s.u()
+                w.parts[i].grip = s.f()
+                w.parts[i].spring = s.f()
+                w.parts[i].roll = s.f()
+                w.parts[i].belt = s.v()
+            }
+            RULES => {
+                w.pull = s.v()
+                w.steps = s.u()
+                w.loud = s.f()
+                w.blend = BLENDS[s.u().to_u64()]
+                w.sleeps = s.u() == 1
+                w.tears = s.u() == 1
+            }
+            SKINS => {
+                w.skins.clear()
+                for _ in 0..s.u() {
+                    let (grip, spring, roll) = (s.f(), s.f(), s.f())
+                    w.skins.push(Skin { grip, spring, roll, belt: s.v() })
+                }
+                w.mixed.clear()
+                for _ in 0..s.u() {
+                    let grip = s.f()
+                    w.mixed.push((grip, s.f()))
+                }
+            }
+            RIDES => {
+                w.rides.clear()
+                for _ in 0..s.u() { w.rides.push(s.ride()) }
+            }
+            _ => return false
+        }
+    }
+    false
+}
+priv fn Showing.tether(mut s: Showing, mut w: World) {
+    let j = s.u().to_u64()
+    w.joints[j].how = JOINS[s.u().to_u64()]
+    w.joints[j].locks = s.u()
+    w.joints[j].on_a = s.v()
+    w.joints[j].on_b = s.v()
+    w.joints[j].turn = s.q()
+    w.joints[j].way = s.v()
+    w.joints[j].least = s.f()
+    w.joints[j].most = s.f()
+    w.joints[j].long = s.f()
+    w.joints[j].drive = s.f()
+    w.joints[j].force = s.f()
+    w.joints[j].breaks = s.f()
+    w.joints[j].hertz = s.f()
+    w.joints[j].damp = s.f()
+    w.joints[j].aim = s.f()
+    w.joints[j].go = s.v()
+    w.joints[j].whirl = s.v()
+    w.joints[j].torque = s.f()
+    w.joints[j].twist_least = s.f()
+    w.joints[j].twist_most = s.f()
+    w.joints[j].pose = s.q()
+    w.joints[j].home = s.spot()
+    s.at += 3
+}

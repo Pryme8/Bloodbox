@@ -5,7 +5,7 @@ namespace bloodbox
 fn World.anew(mut w: World, b: u32) {
     let i = b.to_u64()
     if w.mass[i].light == 0.0 { w.rouse(i) }
-    w.wake(b)
+    w.stir(b)
     let n: u64 = 0
     while n < w.active.len() {
         let t = w.active[n].to_u64()
@@ -19,6 +19,11 @@ fn World.anew(mut w: World, b: u32) {
 }
 /// Which layers all shapes of a body are on, and which they meet.
 pub fn World.set_layers(mut w: World, b: u32, layer: u32, meets: u32) requires b.to_u64() < w.mass.len() {
+    if w.say(LAYERS) {
+        w.film.u(b)
+        w.film.u(layer)
+        w.film.u(meets)
+    }
     let k = w.mass[b.to_u64()].first
     while k != NONE {
         w.parts[k.to_u64()].layer = layer
@@ -28,8 +33,14 @@ pub fn World.set_layers(mut w: World, b: u32, layer: u32, meets: u32) requires b
     w.anew(b)
 }
 pub fn World.set_surface(mut w: World, b: u32, grip: f32, spring: f32) requires b.to_u64() < w.mass.len() {
+    if w.say(SURFACE) {
+        w.film.u(b)
+        w.film.f(grip)
+        w.film.f(spring)
+    }
     let k = w.mass[b.to_u64()].first
     while k != NONE {
+        w.parts[k.to_u64()].skin = NONE
         w.parts[k.to_u64()].grip = grip
         w.parts[k.to_u64()].spring = spring
         k = w.parts[k.to_u64()].next
@@ -38,6 +49,10 @@ pub fn World.set_surface(mut w: World, b: u32, grip: f32, spring: f32) requires 
 }
 /// Another size for a shape: k is what World.part returned, or World.mass[body].first. Its weight stays.
 pub fn World.resize(mut w: World, k: u32, half: V3) requires k.to_u64() < w.parts.len() {
+    if w.say(RESIZE) {
+        w.film.u(k)
+        w.film.v(half)
+    }
     let q = k.to_u64()
     let b = w.parts[q].body
     w.parts[q].half = half
@@ -58,6 +73,9 @@ fn World.refit(mut w: World, b: u32) {
 }
 /// Takes one shape off a body. The last one stays: use World.remove.
 pub fn World.drop_part(mut w: World, k: u32) requires k.to_u64() < w.parts.len() {
+    if w.say(DROP) {
+        w.film.u(k)
+    }
     let q = k.to_u64()
     let b = w.parts[q].body
     let i = b.to_u64()
@@ -94,6 +112,9 @@ fn World.unwatch(mut w: World, b: u32) { for n in 0..w.awake.len() { if w.awake[
 } } }
 /// Makes a body stand where it is, as if it had been World.fixed.
 pub fn World.pin(mut w: World, b: u32) requires b.to_u64() < w.mass.len() && b > 0 {
+    if w.say(PIN) {
+        w.film.u(b)
+    }
     let i = b.to_u64()
     if w.mass[i].light == 0.0 { return }
     w.anew(b)
@@ -105,6 +126,10 @@ pub fn World.pin(mut w: World, b: u32) requires b.to_u64() < w.mass.len() && b >
 }
 /// Lets go of a body that stood still, or gives a loose one another weight, shared among its shapes as it was. Meshes cannot be let go.
 pub fn World.free(mut w: World, b: u32, weight: f32) requires b.to_u64() < w.mass.len() && b > 0 && weight > 0.0 {
+    if w.say(FREE) {
+        w.film.u(b)
+        w.film.f(weight)
+    }
     let i = b.to_u64()
     let (sum, count, k) = (0.0f32, 0.0f32, w.mass[i].first)
     while k != NONE {
@@ -132,6 +157,9 @@ pub fn World.free(mut w: World, b: u32, weight: f32) requires b.to_u64() < w.mas
 }
 /// Takes a body out of the world for a while, joints and all, without forgetting it. World.show brings it back.
 pub fn World.hide(mut w: World, b: u32) requires b.to_u64() < w.mass.len() && b > 0 {
+    if w.say(HIDE) {
+        w.film.u(b)
+    }
     let i = b.to_u64()
     if w.mass[i].off { return }
     w.anew(b)
@@ -146,6 +174,9 @@ pub fn World.hide(mut w: World, b: u32) requires b.to_u64() < w.mass.len() && b 
     if moves { w.unwatch(b) }
 }
 pub fn World.show(mut w: World, b: u32) requires b.to_u64() < w.mass.len() && b > 0 {
+    if w.say(SHOW) {
+        w.film.u(b)
+    }
     let i = b.to_u64()
     if !w.mass[i].off { return }
     w.mass[i].off = false
@@ -198,39 +229,39 @@ fn World.press_of(w: World, t: u32, b: u32, dt: f32, mut out: Vec<Pressed>) {
     let n = w.mass[a.to_u64()].turn.rot(w.touches[i].out).mul(if c == b { 1.0 } else { -1.0 })
     for k in 0..w.touches[i].n.to_u64() {
         let push = w.echoes[i].get(k)
-        if push > 0.0 { out.push(Pressed { by: if c == b { a } else { c }, at: w.mass[c.to_u64()].at.add(w.mass[c.to_u64()].turn.rot(w.touches[i].on_b[k])), way: n, force: push * w.steps.to_f32() / dt }) }
+        if push > 0.0 { out.push(Pressed { by: if c == b { a } else { c }, at: w.mid_of(c.to_u64()).add(w.mass[c.to_u64()].turn.rot(w.touches[i].on_b[k])), way: n, force: push * w.steps.to_f32() / dt }) }
     }
 }
-/// Moves the whole world by so much, for games whose ground goes on for ever: numbers are finest near the middle, so bring there what is being looked at. Nothing feels it.
-pub fn World.shift(mut w: World, by: V3) {
-    for i in 1..w.mass.len() { w.mass[i].at = w.mass[i].at.add(by) }
-    for k in 0..w.parts.len() {
-        w.parts[k].low = w.parts[k].low.add(by)
-        w.parts[k].high = w.parts[k].high.add(by)
-    }
-    w.still.shift(by)
-    w.moving.shift(by)
-    for j in 0..w.joints.len() {
-        if w.joints[j].a == 0 { w.joints[j].on_a = w.joints[j].on_a.add(by) }
-        if w.joints[j].b == 0 { w.joints[j].on_b = w.joints[j].on_b.add(by) }
-    }
-}
+/// Moves the whole world by so much, as the caller counts: the same as moving World.origin the other way.
+pub fn World.shift(mut w: World, by: V3) { w.origin = w.origin.add(by.mul(-1.0)) }
+/// Where a body is in the whole world, wherever the origin is.
+pub fn World.spot_of(w: World, b: u32) -> Spot requires b.to_u64() < w.mass.len() { w.origin.add(w.place(b).at) }
 /// A number made of where everything is: two worlds that were treated alike have the same, on any count of threads.
 pub fn World.sum(w: World) -> u64 {
     let h: u64 = 0xcbf2_9ce4_8422_2325
     for i in 0..w.mass.len() {
         if !w.mass[i].alive { continue }
         let (p, q, v) = (w.mass[i].at, w.mass[i].turn, w.flux[i].speed())
-        for x in [p.x, p.y, p.z, q.x, q.y, q.z, q.w, v.x, v.y, v.z] { h = (h ^ x.to_bits().to_u64()).wrapping_mul(0x0000_0100_0000_01b3) }
+        for x in [p.x, p.y, p.z] { h = (h ^ x.to_bits()).wrapping_mul(0x0000_0100_0000_01b3) }
+        for x in [q.x, q.y, q.z, q.w, v.x, v.y, v.z] { h = (h ^ x.to_bits().to_u64()).wrapping_mul(0x0000_0100_0000_01b3) }
     }
     h
 }
 /// Before a step: for each pair that touches and of which one `asks`, whether they shall stop each other now. f is given their tags and the way from the first to the second.
 pub fn World.judge(mut w: World, f: |u64, u64, V3| -> bool) {
+    let said: Vec<(u32, bool)> = []
     for n in 0..w.active.len() {
         let t = w.active[n].to_u64()
         if !w.touches[t].asks || w.touches[t].n == 0 { continue }
         let (a, b) = (w.touches[t].a.to_u64(), w.touches[t].b.to_u64())
         w.touches[t].muted = !f(w.mass[a].tag, w.mass[b].tag, w.mass[a].turn.rot(w.touches[t].out))
+        said.push((t.to_u32(), w.touches[t].muted))
+    }
+    if said.len() > 0 && w.say(JUDGE) {
+        w.film.u(said.len().to_u32())
+        for (t, no) in said {
+            w.film.u(t)
+            w.film.u(if no { 1 } else { 0 })
+        }
     }
 }

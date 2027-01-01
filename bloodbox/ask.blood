@@ -3,8 +3,7 @@ namespace bloodbox
 
 /// The corners of part k where it is now; of a mesh, those of triangle t.
 fn World.core(w: World, k: u64, t: u32) -> Core {
-    let b = w.parts[k].body.to_u64()
-    let p = Pose { turn: w.mass[b].turn, at: w.mass[b].at }.after(Pose { turn: w.parts[k].turn, at: w.parts[k].at })
+    let p = w.posed(k)
     let c = Core.of(w.parts[k].form, w.parts[k].half, .None, p)
     let s = w.parts[k].shape.to_u64()
     if w.parts[k].form == .Hull {
@@ -29,8 +28,9 @@ fn Core.hold(c: Core, go: V3) -> (V3, V3) {
 /// Every part, and triangle of a mesh, that reaches into a box: [part, triangle].
 fn World.about_here(w: World, low: V3, high: V3, meets: u32) -> Vec<[u32; 2]> {
     let (near, out): (Vec<u32>, Vec<[u32; 2]>) = ([], [])
-    w.still.find(low, high, mut near)
-    w.moving.find(low, high, mut near)
+    let (from, to) = w.origin.box(low, high)
+    w.still.find(from, to, mut near)
+    w.moving.find(from, to, mut near)
     for k in near {
         let i = k.to_u64()
         if w.parts[i].layer & meets == 0 || w.parts[i].sense { continue }
@@ -38,8 +38,7 @@ fn World.about_here(w: World, low: V3, high: V3, meets: u32) -> Vec<[u32; 2]> {
             out.push([k, NONE])
             continue
         }
-        let b = w.parts[i].body.to_u64()
-        let (l, h) = box_round(Pose { turn: w.mass[b].turn, at: w.mass[b].at }.after(Pose { turn: w.parts[i].turn, at: w.parts[i].at }).undo(), low, high)
+        let (l, h) = box_round(w.posed(i).undo(), low, high)
         let tris: Vec<u32> = []
         w.meshes[w.parts[i].shape.to_u64()].find(l, h, mut tris)
         for t in tris { out.push([k, t]) }
@@ -67,8 +66,8 @@ pub fn World.sweep(mut w: World, form: Form, half: V3, at: Pose, go: V3, meets: 
     w.moving.ready()
     let c = Core.of(form, half, .None, at)
     let (low, high) = c.hold(go)
-    let best = Met { body: NONE, far: 2.0, out: v3(0.0, 1.0, 0.0) }
-    for k in w.about_here(low, high, meets) { if c.cast(w.core(k[0].to_u64(), k[1]), go) is .Some(h) { if h.0 < best.far { best = Met { body: w.parts[k[0].to_u64()].body, far: h.0, out: h.2 } } } }
+    let best = Met { body: NONE, far: 2.0, out: v3(0.0, 1.0, 0.0), skin: NONE }
+    for k in w.about_here(low, high, meets) { if c.cast(w.core(k[0].to_u64(), k[1]), go) is .Some(h) { if h.0 < best.far { best = Met { body: w.parts[k[0].to_u64()].body, far: h.0, out: h.2, skin: w.skin_of(k[0].to_u64(), k[1]).0 } } } }
     if best.body == NONE { .None } else { .Some(best) }
 }
 /// Where someone came to, and what they stand on: NONE in the air. up: which way the ground looks.
@@ -162,6 +161,13 @@ fn World.squeeze(mut w: World, from: V3, half: V3, meets: u32) -> V3 {
 }
 /// Water up to `level`, so many kilograms to a cubic metre, for the next dt seconds: lifts what is in it and slows it down. flow: where the water itself goes.
 pub fn World.water(mut w: World, level: f32, thick: f32, flow: V3, dt: f32) {
+    w.say_changes()
+    if w.say(WATER) {
+        w.film.f(level)
+        w.film.f(thick)
+        w.film.v(flow)
+        w.film.f(dt)
+    }
     for n in 0..w.awake.len() {
         let b = w.awake[n].to_u64()
         if w.mass[b].light == 0.0 { continue }
@@ -169,18 +175,19 @@ pub fn World.water(mut w: World, level: f32, thick: f32, flow: V3, dt: f32) {
         while k != NONE {
             let i = k.to_u64()
             let (low, high) = w.parts[i].bounds(w.mass[b], w)
+            let (low, high) = (w.mid_of(b).add(low), w.mid_of(b).add(high))
             k = w.parts[i].next
             if low.y >= level { continue }
             let under = std.f32.clamp((level - low.y) / std.f32.max(high.y - low.y, 0.001), 0.0, 1.0)
             let room = if w.parts[i].form == .Hull { w.hulls[w.parts[i].shape.to_u64()].volume } else { volume(w.parts[i].form, w.parts[i].half) }
             // lifted at four places about it, each as deep as it is, so that it rights itself
-            let p = w.mass[b].at.add(w.mass[b].turn.rot(w.parts[i].at))
+            let p = w.mid_of(b).add(w.mass[b].turn.rot(w.parts[i].at))
             let side = high.sub(low).mul(0.25)
             let q = w.mass[b].turn.after(w.parts[i].turn)
             for c in [v3(side.x, 0.0, side.z), v3(0.0 - side.x, 0.0, side.z), v3(side.x, 0.0, 0.0 - side.z), v3(0.0 - side.x, 0.0, 0.0 - side.z)] {
                 let r = q.rot(c)
                 let deep = std.f32.clamp((level - (p.y + r.y)) / std.f32.max(high.y - low.y, 0.001) + 0.5, 0.0, 1.0)
-                w.kick(b, w.pull.mul(-0.25 * deep * room * thick * w.mass[b].fall * dt), p.add(r).sub(w.mass[b].at))
+                w.kick(b, w.pull.mul(-0.25 * deep * room * thick * w.mass[b].fall * dt), p.add(r).sub(w.mid_of(b)))
             }
             let slow = 1.0 - 1.0 / (1.0 + dt * 2.0 * under * std.f32.max(room * thick * w.mass[b].light, 0.2))
             let (v, s) = (w.flux[b].speed(), w.flux[b].spin())
@@ -191,6 +198,11 @@ pub fn World.water(mut w: World, level: f32, thick: f32, flow: V3, dt: f32) {
 }
 /// Wind on everything awake that moves: as fast as `blows`, for the next dt seconds.
 pub fn World.wind(mut w: World, blows: V3, dt: f32) {
+    w.say_changes()
+    if w.say(WIND) {
+        w.film.v(blows)
+        w.film.f(dt)
+    }
     for n in 0..w.awake.len() {
         let b = w.awake[n].to_u64()
         if w.mass[b].light == 0.0 { continue }

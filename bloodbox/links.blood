@@ -23,7 +23,7 @@ pub fn World.link(w: World, who: [u32; 8], count: u64) -> Links {
         let (a, b) = (ia[k].to_u64(), ib[k].to_u64())
         l.body(0, k, w.mass[a])
         l.body(11, k, w.mass[b])
-        l.way(22, k, w.mass[b].at.sub(w.mass[a].at))
+        l.way(22, k, w.across(w.joints[j]))
         l.way(25, k, w.joints[j].on_a)
         l.way(28, k, w.joints[j].on_b)
         for i in 0u64..3 { l.v[31 + i][k] = w.strains[j].get(i) }

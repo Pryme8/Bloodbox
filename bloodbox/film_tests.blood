@@ -1,0 +1,206 @@
+namespace bloodbox
+
+test "each triangle has its own skin, and two skins meet by your rule" {
+    let w = World.new()
+    let (ice, rock, sole) = (w.skin(Skin { grip: 0.0 }), w.skin(Skin { grip: 0.9 }), w.skin(Skin { grip: 0.5 }))
+    let h: Vec<f32> = Vec.filled(21 * 21, 0.0)
+    let m = Mesh.hills(-10.0, -10.0, 1.0, 21, h)
+    m.paint(|_t, mid, _out| if mid.x < 0.0 { 0 } else { 1 })
+    let _ = w.ground(move m, 0.6)
+    w.mix(|a, b| (if a == 0 || b == 0 { 0.0 } else { 0.25 * (a + b).to_f32() }, 0.0))
+    let all: Vec<u32> = []
+    for x in [-5.0f32, 5.0] {
+        let b = w.add(Solid { skin: sole, ..box_at(x, 0.5, -8.0, 10.0) })
+        for _ in 0u64..10 { w.step(TICK) }
+        w.set_speed(b, v3(0.0, 0.0, 4.0), v3(0.0, 0.0, 0.0))
+        all.push(b)
+    }
+    for _ in 0u64..90 { w.step(TICK) }
+    // on ice it goes on; on rock, at 0.75, it stops after 4 * 4 / (2 * 0.75 * 9.81)
+    assert (w.speed(all[0]).z - 4.0).abs() < 0.05
+    assert w.speed(all[1]).size() < 0.01 && (w.place(all[1]).at.z + 8.0 - 1.087).abs() < 0.1
+    assert w.first(v3(-5.0, 3.0, 5.0), v3(0.0, -1.0, 0.0), 9.0, 1) is .Some(a) && a.skin == ice
+    assert w.first(v3(5.0, 3.0, 5.0), v3(0.0, -1.0, 0.0), 9.0, 1) is .Some(b) && b.skin == rock
+}
+
+fn car_on(mut w: World, y: f32) -> (u32, Vec<Tyre>) {
+    let car = w.add(Solid.loose(v3(0.0, y, 0.0), .Box, v3(0.8, 0.3, 1.8), 1000.0))
+    let tyres: Vec<Tyre> = []
+    for z in [1.3f32, -1.3] { for x in [-0.8f32, 0.8] { tyres.push(Tyre { car, at: v3(x, 0.0, z), wide: 0.35, play: 0.4 }) } }
+    (car, tyres)
+}
+fn ride_on(mut w: World, car: u32, mut tyres: Vec<Tyre>, n: u64) { for _ in 0..n {
+    for i in 0..tyres.len() { tyres[i].roll(mut w, TICK) }
+    w.wake(car)
+    w.step(TICK)
+} }
+
+test "a tyre rolls to a stop in sand, holds on a hill, and its spring ends somewhere" {
+    let w = floored()
+    let (car, tyres) = car_on(mut w, 0.9)
+    ride_on(mut w, car, mut tyres, 90)
+    // all four together carry the car
+    let load: f32 = 0.0
+    for t in tyres { load += t.load }
+    assert (load - 9810.0).abs() < 100.0
+    for i in 0u64..4 { tyres[i].drag = 0.1 }
+    w.set_speed(car, v3(0.0, 0.0, 5.0), v3(0.0, 0.0, 0.0))
+    ride_on(mut w, car, mut tyres, 120)
+    assert (w.speed(car).z - 3.04).abs() < 0.15
+    ride_on(mut w, car, mut tyres, 240)
+    assert w.speed(car).size() < 0.02
+
+    let w = World.new()
+    let lean = about(v3(1.0, 0.0, 0.0), 0.3)
+    let _ = w.add(Solid { turn: lean, ..Solid.fixed(lean.rot(v3(0.0, -1.0, 0.0)), .Box, v3(50.0, 1.0, 50.0)) })
+    let (car, tyres) = car_on(mut w, 0.9)
+    w.put(car, lean.rot(v3(0.0, 0.8, 0.0)), lean)
+    for i in 0u64..4 { tyres[i].brake = 3000.0 }
+    ride_on(mut w, car, mut tyres, 120)
+    let was = w.place(car).at
+    ride_on(mut w, car, mut tyres, 240)
+    assert w.place(car).at.sub(was).size() < 0.02
+
+    // falls from five metres: the spring alone would let the car through the floor
+    for stop in [0.1f32, 0.0] {
+        let w = floored()
+        let (car, tyres) = car_on(mut w, 5.0)
+        for i in 0u64..4 { tyres[i].stop = stop }
+        let low: f32 = 9.0
+        for _ in 0u64..180 {
+            ride_on(mut w, car, mut tyres, 1)
+            low = std.f32.min(low, w.place(car).at.y)
+        }
+        assert low > 0.35 + stop - 0.06 && low < 0.35 + stop + 0.1
+    }
+}
+
+test "a ball joint can be driven, and drawn to a pose" {
+    let w = World.new()
+    w.pull = v3(0.0, 0.0, 0.0)
+    let arm = w.add(Solid.loose(v3(0.0, -0.5, 0.0), .Box, v3(0.1, 0.5, 0.15), 3.0))
+    let j = w.ball(0, arm, v3(0.0, 0.0, 0.0), 4.0)
+    w.joints[j].whirl = v3(0.0, 0.0, 2.0)
+    w.joints[j].force = 50.0
+    for _ in 0u64..60 { w.step(TICK) }
+    assert w.spin(arm).sub(v3(0.0, 0.0, 2.0)).size() < 0.02
+    w.joints[j].force = 0.0
+    w.joints[j].hertz = 3.0
+    w.joints[j].pose = about(v3(1.0, 0.0, 0.0), 1.2).after(about(v3(0.0, 1.0, 0.0), 0.5))
+    for _ in 0u64..180 { w.step(TICK) }
+    let off = w.place(arm).turn.after(w.joints[j].pose.back())
+    assert as_way(off).size() < 0.01
+}
+
+test "friction in a ball joint lets a thin limb come to rest" {
+    let w = World.new()
+    let arm = w.add(Solid.loose(v3(0.5, 0.0, 0.0), .Box, v3(0.5, 0.03, 0.03), 2.0))
+    let j = w.ball(0, arm, v3(0.0, 0.0, 0.0), 4.0)
+    w.joints[j].force = 3.0
+    for _ in 0u64..900 { w.step(TICK) }
+    assert w.asleep(arm)
+}
+
+test "what rolls on its side stops" {
+    for (r, drag, roll) in [(0.03f32, 8.0f32, 0.0f32), (0.08, 3.0, 0.0), (0.03, 0.05, 0.02)] {
+        let w = floored()
+        let b = w.add(Solid { turn: about(v3(0.0, 0.0, 1.0), 1.5708), spin_drag: drag, roll, ..Solid.loose(v3(0.0, r, 0.0), .Rod, v3(r, 0.4, r), 4.0) })
+        w.set_speed(b, v3(0.0, 0.0, 0.0), v3(3.0, 0.0, 0.0))
+        for _ in 0u64..600 { w.step(TICK) }
+        assert w.spin(b).size() < 0.05
+    }
+}
+
+test "joints that are let go make room for new ones" {
+    let w = floored()
+    let (a, b) = (w.add(box_at(0.0, 5.0, 0.0, 1.0)), w.add(box_at(0.0, 7.0, 0.0, 1.0)))
+    for _ in 0u64..100 {
+        let j = w.ball(a, b, v3(0.0, 6.0, 0.0), 4.0)
+        w.untie(j)
+    }
+    assert w.joints.len() == 1 && w.mass[a.to_u64()].knots == 0
+}
+
+/// A little of everything, n steps of it.
+fn mischief(mut w: World, n: u64, workers: u64) needs { std.tasks.Tasks } {
+    let (ice, mud) = (w.skin(Skin { grip: 0.02 }), w.skin(Skin { grip: 1.0, roll: 0.01 }))
+    let h: Vec<f32> = []
+    for j in 0u64..33 { for i in 0u64..33 { h.push(std.f32.sin(i.to_f32() * 0.6) * std.f32.cos(j.to_f32() * 0.5) * 0.6) } }
+    let m = Mesh.hills(-32.0, -32.0, 2.0, 33, h)
+    m.paint(|_t, mid, _out| if mid.x < -10.0 { 0 } else if mid.x > 10.0 { 1 } else { 255 })
+    m.hole(21.0, 21.0)
+    let _ = w.ground(move m, 0.7)
+    w.mix(|a, b| (if a == b { 0.1 } else { 0.3 }, 0.1))
+    let tri = w.mesh(Mesh.new([v3(-3.0, 2.0, -3.0), v3(-3.0, 2.0, 3.0), v3(3.0, 2.0, -3.0), v3(3.0, 2.0, 3.0)], [[0, 1, 2], [2, 1, 3], [1, 1, 3]]))
+    let _ = w.add(Solid { shape: tri, ..Solid.fixed(v3(20.0, 0.0, 0.0), .Mesh, v3(1.0, 1.0, 1.0)) })
+    let rock = w.hull(drum(7, 0.4, 0.3))
+    let all: Vec<u32> = []
+    for i in 0u64..260 {
+        let at = v3((i % 9).to_f32() * 2.3 - 9.0, 3.0 + (i / 9).to_f32() * 0.9, (i % 5).to_f32() * 1.9 - 4.0)
+        let form = if i % 4 == 0 { Form.Box } else if i % 4 == 1 { Form.Ball } else if i % 4 == 2 { Form.Rod } else { Form.Hull }
+        all.push(w.add(Solid { shape: if i % 4 == 3 { rock } else { NONE }, skin: if i % 7 == 0 { ice } else if i % 7 == 1 { mud } else { NONE }, tag: i, asks: i % 11 == 0, ..Solid.loose(at, form, v3(0.4, 0.3, 0.3), 2.0 + (i % 3).to_f32()) }))
+    }
+    let _ = w.part(all[0], Solid.loose(v3(0.0, 0.0, 0.0), .Ball, v3(0.3, 0.3, 0.3), 1.0), v3(0.0, 0.7, 0.0), NO_TURN)
+    let _ = w.chain(0, v3(0.0, 9.0, 8.0), all[3], v3(4.0, 9.0, 8.0), 10, 0.06, 0.4)
+    let hinge = w.hinge(all[4], all[5], w.place(all[4]).at, v3(0.0, 1.0, 0.0), -1.0, 1.0)
+    let hand = w.grab(all[9], w.place(all[9]).at, 200.0)
+    let lift = w.add(Solid.fixed(v3(0.0, 0.0, 14.0), .Box, v3(2.0, 0.2, 2.0)))
+    let (car, tyres) = car_on(mut w, 4.0)
+    for f in 0..n {
+        let t = f.to_f32() * TICK
+        w.carry(lift, v3(0.0, std.f32.sin(t) + 1.0, 14.0), yaw(t * 0.2), TICK)
+        for i in 0u64..4 {
+            tyres[i].drive = 800.0
+            tyres[i].roll(mut w, TICK)
+        }
+        let _ = w.hover(all[20], 1.2, 3.0, 50.0, v3(1.0, 0.0, 0.0), 60.0, TICK)
+        w.judge(|a, b, _way| (a + b + f / 30) % 2 == 0)
+        // asking changes nothing that matters
+        let _ = w.sweep(.Ball, v3(0.3, 0.0, 0.0), Pose { turn: NO_TURN, at: v3(0.0, 9.0, 0.0) }, v3(0.0, -12.0, 0.0), 1)
+        if f == 20 { w.joints[hinge].drive = 3.0 }
+        if f == 20 { w.joints[hinge].force = 9.0 }
+        if f == 25 { w.lead(hand, v3(3.0, 6.0, 3.0)) }
+        if f == 30 { w.burst(v3(0.0, 1.0, 0.0), 8.0, 30.0) }
+        if f == 35 { w.remove(all[30]) }
+        if f == 36 { all[30] = w.add(box_at(1.0, 9.0, 1.0, 3.0)) }
+        if f == 40 { w.origin = spot(5.0e4, 0.0, -3.0) }
+        if f == 41 { w.strike(all[40], w.place(all[40]).at, v3(4.0, 9.0, 0.0)) }
+        if f == 45 { w.untie(hand) }
+        if f == 46 { let _ = w.rope(all[50], w.place(all[50]).at, all[51], w.place(all[51]).at, 1.0) }
+        if f == 50 { w.hide(all[60]) }
+        if f == 51 { w.set_layers(all[61], 2, 3) }
+        if f == 52 { w.free(all[62], 9.0) }
+        if f == 53 { w.pin(all[63]) }
+        if f == 54 { w.resize(w.mass[all[64].to_u64()].first, v3(0.6, 0.6, 0.6)) }
+        if f == 55 { w.put(all[65], w.place(lift).at.add(v3(0.0, 3.0, 0.0)), yaw(1.0)) }
+        if f > 60 && f < 90 { w.water(0.5, 1000.0, v3(0.0, 0.0, 1.0), TICK) }
+        if f > 70 && f < 80 { w.wind(v3(9.0, 0.0, 0.0), TICK) }
+        if f == 80 { w.show(all[60]) }
+        if f == 81 { w.mass[all[2].to_u64()].drag = 2.0 }
+        if f == 82 { w.pull = v3(0.0, -5.0, 0.0) }
+        if f == 83 { w.skins[0].grip = 0.5 }
+        w.step_on(TICK, workers)
+    }
+}
+
+test "a film of all calls shows the same world again, to the last bit" { provide { std.tasks.PoolTasks } {
+    let w = World.new()
+    assert w.film_begin()
+    mischief(mut w, 200, 4)
+    let all = w.film.bytes()
+    let again = World.new()
+    let p = Showing.of(all) ?? Showing { words: [], at: 0, steps: 0, strayed: 0 }
+    while p.step(mut again) {}
+    assert p.steps == 200 && p.strayed == 0 && w.sum() == again.sum()
+    // a film that lost something says so
+    all[100] = all[100] ^ 1
+    assert Showing.of(all) is .None
+    // and one whose world is not the same tells when
+    let other = World.new()
+    let q = Showing.of(w.film.bytes()) ?? Showing { words: [], at: 0, steps: 0, strayed: 0 }
+    for f in 0u64..100 {
+        if f == 50 { other.strike(5, other.place(5).at, v3(0.1, 0.0, 0.0)) }
+        let _ = q.step(mut other)
+    }
+    assert q.strayed == 51
+} }

@@ -2,13 +2,22 @@
 namespace bloodbox
 
 /// bare: for each triangle a bit for each of its edges that stands out, so that one can knock against it. The others lie in a floor or in a hollow, and nothing that slides over them should feel them.
-pub struct Mesh { pub points: Vec<V3>, pub tris: Vec<[u32; 3]>, priv bare: Vec<u8>, priv tree: Hedge, pub low: V3, pub high: V3, priv grid: Option<Grid> }
+pub struct Mesh { pub points: Vec<V3>, pub tris: Vec<[u32; 3]>, priv bare: Vec<u8>, priv skins: Vec<u8>, priv was: Vec<u32>, priv tree: Hedge, pub low: V3, pub high: V3, priv grid: Option<Grid> }
 /// Heights, `wide` to a row. Cell c has triangles 2c and 2c + 1; holes: cells that are not there.
 struct Grid { x: f32, z: f32, step: f32, wide: u64, deep: u64, heights: Vec<f32>, holes: Vec<bool> }
 
 pub fn Mesh.new(move points: Vec<V3>, move tris: Vec<[u32; 3]>) -> Mesh {
-    let m = Mesh { points, tris: [], bare: [], tree: Hedge.new(), low: v3(1.0e9, 1.0e9, 1.0e9), high: v3(-1.0e9, -1.0e9, -1.0e9), grid: .None }
-    for t in tris { if m.points[t[1].to_u64()].sub(m.points[t[0].to_u64()]).cross(m.points[t[2].to_u64()].sub(m.points[t[0].to_u64()])).size() > 1.0e-9 { m.tris.push(t) } }
+    let m = Mesh { points, tris: [], bare: [], skins: [], was: [], tree: Hedge.new(), low: v3(1.0e9, 1.0e9, 1.0e9), high: v3(-1.0e9, -1.0e9, -1.0e9), grid: .None }
+    let (all, n) = (tris.len(), 0u32)
+    for t in tris {
+        if m.points[t[1].to_u64()].sub(m.points[t[0].to_u64()]).cross(m.points[t[2].to_u64()].sub(m.points[t[0].to_u64()])).size() > 1.0e-9 {
+            m.tris.push(t)
+            m.was.push(n)
+        }
+        n += 1
+    }
+    // none left out: they have the numbers they came with
+    if m.tris.len() == all { m.was = [] }
     // edges by their two ends; the same edge comes twice, once for each side
     let edges: Vec<(u64, u32)> = Vec.with_capacity<(u64, u32)>(m.tris.len() * 3)
     for i in 0..m.tris.len() {
@@ -48,7 +57,7 @@ pub fn Mesh.hills(x: f32, z: f32, step: f32, wide: u64, heights: [f32]) -> Mesh 
         low = std.f32.min(low, h)
         high = std.f32.max(high, h)
     }
-    let m = Mesh { points: [], tris: [], bare: [], tree: Hedge.new(), low: v3(x, low, z), high: v3(x + (wide - 1).to_f32() * step, high, z + (deep - 1).to_f32() * step), grid: .Some(Grid { x, z, step, wide, deep, heights: heights.to_vec(), holes: [] }) }
+    let m = Mesh { points: [], tris: [], bare: [], skins: [], was: [], tree: Hedge.new(), low: v3(x, low, z), high: v3(x + (wide - 1).to_f32() * step, high, z + (deep - 1).to_f32() * step), grid: .Some(Grid { x, z, step, wide, deep, heights: heights.to_vec(), holes: [] }) }
     let count = (wide - 1) * (deep - 1) * 2
     m.bare.reserve(count)
     for t in 0..count {
@@ -82,6 +91,16 @@ pub fn Mesh.hole(mut m: Mesh, x: f32, z: f32) {
         m.grid = .Some(move k)
     }
 }
+/// Says of each triangle which of World.skins it has, 255 for that of its body: f is given its number, as it was handed over, its middle and the way it looks. Of hills, each square has two, 2c and 2c + 1.
+/// Do it before the mesh is given to the world.
+pub fn Mesh.paint(mut m: Mesh, f: |u32, V3, V3| -> u8) {
+    m.skins.clear()
+    for t in 0..m.bare.len() {
+        let mid = m.corner(t, 0).add(m.corner(t, 1)).add(m.corner(t, 2)).mul(0.333_333)
+        m.skins.push(f(if m.was.len() > 0 { m.was[t] } else { t.to_u32() }, mid, m.out(t)))
+    }
+}
+pub fn Mesh.skin_of(m: Mesh, t: u32) -> Option<u32> { if m.skins.len() == 0 || m.skins[t.to_u64()] == 255 { .None } else { .Some(m.skins[t.to_u64()].to_u32()) } }
 /// Corner i of triangle t.
 @inline
 pub fn Mesh.corner(m: Mesh, t: u64, i: u64) -> V3 {
@@ -149,13 +168,15 @@ fn Mesh.along(m: Mesh, from: V3, way: V3, far: f32, mut out: Vec<u32>) {
         }
         return
     }
-    m.tree.along(from, way, far, mut out)
+    m.tree.along(from, way, far, 0.0, mut out)
 }
 /// Where a line goes into it, from the front of a triangle.
-pub fn Mesh.meets(m: Mesh, from: V3, way: V3, far: f32) -> Option<(f32, V3)> {
+pub fn Mesh.meets(m: Mesh, from: V3, way: V3, far: f32) -> Option<(f32, V3)> { if m.meets_at(from, way, far) is .Some(h) { .Some((h.0, h.1)) } else { .None } }
+/// The same, and which triangle it is.
+pub fn Mesh.meets_at(m: Mesh, from: V3, way: V3, far: f32) -> Option<(f32, V3, u32)> {
     let near: Vec<u32> = []
     m.along(from, way, far, mut near)
-    let (best, out, hit) = (far, way, false)
+    let (best, out, hit) = (far, way, NONE)
     for t in near {
         let a = m.corner(t.to_u64(), 0)
         let (e, f) = (m.corner(t.to_u64(), 1).sub(a), m.corner(t.to_u64(), 2).sub(a))
@@ -171,9 +192,9 @@ pub fn Mesh.meets(m: Mesh, from: V3, way: V3, far: f32) -> Option<(f32, V3)> {
         if u < -1.0e-5 || v < -1.0e-5 || u + v > 1.000_01 { continue }
         best = s
         out = n
-        hit = true
+        hit = t
     }
-    if hit { .Some((best, out.unit())) } else { .None }
+    if hit != NONE { .Some((best, out.unit(), hit)) } else { .None }
 }
 /// A box that holds another one which is turned.
 pub fn box_round(p: Pose, low: V3, high: V3) -> (V3, V3) {
@@ -185,3 +206,49 @@ pub fn box_round(p: Pose, low: V3, high: V3) -> (V3, V3) {
 }
 @inline
 pub fn Pose.undo(p: Pose) -> Pose { Pose { turn: p.turn.back(), at: p.turn.back().rot(p.at.mul(-1.0)) } }
+fn Mesh.write(m: Mesh, mut f: Film) {
+    f.u(m.points.len().to_u32())
+    for p in m.points { f.v(p) }
+    f.u(m.tris.len().to_u32())
+    for t in m.tris { for i in t { f.u(i) } }
+    f.small(m.bare)
+    f.small(m.skins)
+    f.u(m.was.len().to_u32())
+    for i in m.was { f.u(i) }
+    f.v(m.low)
+    f.v(m.high)
+    if m.grid is .Some(g) {
+        f.u(1)
+        for x in [g.x, g.z, g.step] { f.f(x) }
+        f.u(g.wide.to_u32())
+        f.u(g.deep.to_u32())
+        for h in g.heights { f.f(h) }
+        f.u(g.holes.len().to_u32())
+        for h in g.holes { f.u(if h { 1 } else { 0 }) }
+    } else { f.u(0) }
+}
+fn Mesh.read(mut s: Showing) -> Mesh {
+    let m = Mesh { points: [], tris: [], bare: [], skins: [], was: [], tree: Hedge.new(), low: v3(0.0, 0.0, 0.0), high: v3(0.0, 0.0, 0.0), grid: .None }
+    for _ in 0..s.u() { m.points.push(s.v()) }
+    for i in 0..s.u() {
+        let t = [s.u(), s.u(), s.u()]
+        let (a, b, c) = (m.points[t[0].to_u64()], m.points[t[1].to_u64()], m.points[t[2].to_u64()])
+        m.tris.push(t)
+        m.tree.add(i, least_of(a, least_of(b, c)), most_of(a, most_of(b, c)))
+    }
+    m.tree.ready()
+    m.bare = s.small()
+    m.skins = s.small()
+    for _ in 0..s.u() { m.was.push(s.u()) }
+    m.low = s.v()
+    m.high = s.v()
+    if s.u() == 1 {
+        let (x, z, step) = (s.f(), s.f(), s.f())
+        let (wide, deep) = (s.u().to_u64(), s.u().to_u64())
+        let (heights, holes): (Vec<f32>, Vec<bool>) = ([], [])
+        for _ in 0..wide * deep { heights.push(s.f()) }
+        for _ in 0..s.u() { holes.push(s.u() == 1) }
+        m.grid = .Some(Grid { x, z, step, wide, deep, heights, holes })
+    }
+    m
+}

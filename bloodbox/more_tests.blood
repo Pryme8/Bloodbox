@@ -306,3 +306,28 @@ test "the lines drawn lie on what they show" {
     }
     assert boxes == 12 && touching == 4
 }
+
+test "far out, all is as it is at home" {
+    // the same things at the middle of the world, and a thousand kilometres from it
+    let (near, far) = (floored(), World.new())
+    far.origin = spot(1.0e6, 2000.0, -7.0e5)
+    let _ = far.add(Solid.fixed(v3(0.0, -1.0, 0.0), .Box, v3(200.0, 1.0, 200.0)))
+    let (bn, bf): (Vec<u32>, Vec<u32>) = ([], [])
+    for i in 0u64..12 {
+        let s = [box_at(0.3 * (i % 2).to_f32(), 0.6 + i.to_f32() * 1.05, 0.0, 5.0), box_at(0.3 * (i % 2).to_f32(), 0.6 + i.to_f32() * 1.05, 0.0, 5.0)]
+        bn.push(near.add(Solid { weight: 5.0, ..Solid.loose(s[0].at, .Box, s[0].half, 5.0) }))
+        bf.push(far.add(Solid { weight: 5.0, ..Solid.loose(s[1].at, .Box, s[1].half, 5.0) }))
+    }
+    let (cn, cf) = (near.chain(0, v3(6.0, 5.0, 0.0), 0, v3(9.0, 5.0, 0.0), 8, 0.05, 0.5), far.chain(0, v3(6.0, 5.0, 0.0), 0, v3(9.0, 5.0, 0.0), 8, 0.05, 0.5))
+    for f in 0u64..200 {
+        // where the eye is makes no difference
+        if f == 50 { far.origin = spot(0.0, 0.0, 0.0) }
+        if f == 150 { far.origin = spot(1.0e6, 2000.0, -7.0e5) }
+        near.step(TICK)
+        far.step(TICK)
+    }
+    for i in 0u64..12 { assert near.place(bn[i]).at.sub(far.place(bf[i]).at).size() < 0.002 }
+    for i in 0u64..8 { assert near.place(cn[i]).at.sub(far.place(cf[i]).at).size() < 0.02 }
+    assert far.first(v3(0.3, 50.0, 0.2), v3(0.0, -1.0, 0.0), 99.0, 1) is .Some(h) && near.first(v3(0.3, 50.0, 0.2), v3(0.0, -1.0, 0.0), 99.0, 1) is .Some(g) && (h.far - g.far).abs() < 0.002
+    assert far.within(.Ball, v3(0.1, 0.0, 0.0), Pose { turn: NO_TURN, at: v3(0.0, 0.5, 0.0) }, 1).len() == 1
+}

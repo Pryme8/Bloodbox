@@ -1,61 +1,135 @@
-/// Cars and walkers that do not roll or stand on a shape, but on a line that feels for the ground. Worked out once before each step: steadier than wheels with a body of their own, and they never catch on a seam.
+/// Cars and walkers that do not roll or stand on a shape, but on a line that feels for the ground once a step. What they push with is solved in the small steps, with the joints: steadier than wheels with
+/// a body of their own, and they never catch on a seam.
 namespace bloodbox
 
 /// at: where the spring hangs on the car, from the place the car was added at. up: along the spring, axle: to the right, both in the car's space. wide: the wheel's radius. play: how far the spring
-/// gives. share: how much of the car it carries; of four wheels a quarter. side, grip: how well it holds across and along. drive: newtons forward. brake: newtons against rolling. steer: radians to the right.
+/// gives. share: how much of the car it carries; of four wheels a quarter. hertz, damp: how the spring swings; into: how it is damped while it is pressed together, if not the same. stop: how long the
+/// spring is when it can give no more. most: newtons the spring pushes with at most. side, grip: how well it holds across and along, times what the ground says of itself if it has a skin. drag: how
+/// much it is kept from rolling, for each newton it carries: 0.015 on a road, 0.3 in sand. drive: newtons forward. brake: newtons against rolling. steer: radians to the right.
 pub struct Tyre {
-    pub car: u32, pub at: V3, pub up: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }, pub axle: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 }, pub wide: f32, pub play: f32, pub share: f32 = 0.25, pub hertz: f32 = 2.5, pub damp: f32 = 0.6, pub side: f32 = 1.1, pub grip: f32 = 1.0
+    pub car: u32, pub at: V3, pub up: V3 = V3 { x: 0.0, y: 1.0, z: 0.0 }, pub axle: V3 = V3 { x: 1.0, y: 0.0, z: 0.0 }, pub wide: f32, pub play: f32, pub share: f32 = 0.25, pub hertz: f32 = 2.5, pub damp: f32 = 0.6, pub into: f32 = -1.0, pub stop: f32 = 0.0, pub most: f32 = 1.0e9, pub side: f32 = 1.1, pub grip: f32 = 1.0, pub drag: f32 = 0.0
     pub drive: f32 = 0.0, pub brake: f32 = 0.0, pub steer: f32 = 0.0, pub meets: u32 = 0xffff_ffff
-    /// What came of it: what it stands on, NONE in the air; where its hub is; how far it has rolled, radians; with how many newtons it presses; whether it slips.
-    pub on: u32 = 0xffff_ffff, pub hub: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, pub rolled: f32 = 0.0, pub load: f32 = 0.0, pub slips: bool = false
+    /// What came of it: what it stands on, NONE in the air, and which skin that has; where its hub is; how far it has rolled, radians; and as of the last step, with how many newtons it pressed and whether it slipped.
+    pub on: u32 = 0xffff_ffff, pub skin: u32 = 0xffff_ffff, pub hub: V3 = V3 { x: 0.0, y: 0.0, z: 0.0 }, pub rolled: f32 = 0.0, pub load: f32 = 0.0, pub slips: bool = false
+    priv ride: u32 = 0xffff_ffff, priv beat: u64 = 0
+}
+/// One line that pushes, for one step. n: up from the ground, x across, y ahead. stiff, slow: newtons a metre, and for a metre a second. off: how much longer it is than it would be. room: how far it can
+/// still be pressed. hold: how many newtons it may pull. feet: goes at `go` with up to `force` newtons, as someone who walks, and not as a wheel.
+pub struct Ride {
+    body: u32, ground: u32, n: V3, x: V3, y: V3, ra: V3, rb: V3, stiff: f32, slow: f32, most: f32, hold: f32, off: f32, room: f32, side: f32, grip: f32, drive: f32, brake: f32, drag: f32, feet: bool, go: V3, force: f32
+    push: f32, bump: f32, along: f32, across: f32, halt: f32, slips: bool, mn: f32, mx: f32, my: f32
 }
 /// How a body moves at a place, and what it makes of a push there along n.
-fn World.pace(w: World, b: u32, at: V3) -> V3 { w.flux[b.to_u64()].speed().add(w.flux[b.to_u64()].spin().cross(at.sub(w.mass[b.to_u64()].at))) }
-fn World.ease_at(w: World, b: u32, at: V3, n: V3) -> f32 {
-    let x = at.sub(w.mass[b.to_u64()].at).cross(n)
+fn World.pace(w: World, b: u32, at: V3) -> V3 { w.flux[b.to_u64()].speed().add(w.flux[b.to_u64()].spin().cross(at.sub(w.mid_of(b.to_u64())))) }
+fn World.eases(w: World, b: u32, r: V3, n: V3) -> f32 {
+    let x = r.cross(n)
     w.mass[b.to_u64()].light + times(w.mass[b.to_u64()].bulk, x).dot(x)
 }
+fn Ride.ready(mut r: Ride, w: World) {
+    r.mn = 1.0 / (w.eases(r.body, r.ra, r.n) + w.eases(r.ground, r.rb, r.n))
+    r.mx = 1.0 / (w.eases(r.body, r.ra, r.x) + w.eases(r.ground, r.rb, r.x))
+    r.my = 1.0 / (w.eases(r.body, r.ra, r.y) + w.eases(r.ground, r.rb, r.y))
+}
+@inline
+fn Ride.give(r: Ride, w: World, j: V3) {
+    w.kick(r.body.to_u64(), j, r.ra)
+    w.kick(r.ground.to_u64(), j.mul(-1.0), r.rb)
+}
+fn Ride.warm(r: Ride, w: World) { r.give(w, r.n.mul(r.push + r.bump).add(r.x.mul(r.across)).add(r.y.mul(r.along))) }
+fn Ride.pace(r: Ride, w: World) -> V3 {
+    let (a, b) = (r.body.to_u64(), r.ground.to_u64())
+    w.flux[a].speed().add(w.flux[a].spin().cross(r.ra)).sub(w.flux[b].speed()).sub(w.flux[b].spin().cross(r.rb))
+}
+fn Ride.solve(mut r: Ride, w: World, h: f32, pushes: bool) {
+    let (a, b) = (r.body.to_u64(), r.ground.to_u64())
+    let went = w.flux[a].went().add(w.flux[a].turned().rot(r.ra).sub(r.ra)).sub(w.flux[b].went()).sub(w.flux[b].turned().rot(r.rb).sub(r.rb)).dot(r.n)
+    if r.stiff > 0.0 {
+        let soft = 1.0 / (h * (r.slow + h * r.stiff))
+        let v = r.pace(w).dot(r.n)
+        let m = 1.0 / (1.0 / r.mn + soft)
+        let now = std.f32.clamp(r.push - m * (v + (r.off + went) * r.stiff * h * soft + soft * r.push), 0.0 - r.hold * h, r.most * h)
+        r.give(w, r.n.mul(now - r.push))
+        r.push = now
+        let firm = softness(std.f32.min(60.0, 0.25 / h), 2.0, h)
+        let now = stopped(r.bump, r.room + went, r.pace(w).dot(r.n), r.mn, h, firm, pushes)
+        r.give(w, r.n.mul(now - r.bump))
+        r.bump = now
+    }
+    let v = r.pace(w)
+    let (x, y) = (r.across, r.along)
+    if r.feet {
+        x -= r.mx * (v.dot(r.x) - r.go.dot(r.x))
+        y -= r.my * (v.dot(r.y) - r.go.dot(r.y))
+        let s = std.f32.sqrt(x * x + y * y)
+        if s > r.force * h {
+            x *= r.force * h / s
+            y *= r.force * h / s
+        }
+    } else {
+        let load = std.f32.max(r.push, 0.0) + r.bump
+        let halt = r.brake * h + r.drag * load
+        r.halt = std.f32.clamp(r.halt - r.my * v.dot(r.y), 0.0 - halt, halt)
+        x -= r.mx * v.dot(r.x)
+        y = r.drive * h + r.halt
+        // both together no more than it holds
+        let (p, q) = (x / std.f32.max(r.side * load, 1.0e-9), y / std.f32.max(r.grip * load, 1.0e-9))
+        let much = std.f32.sqrt(p * p + q * q)
+        r.slips = much > 1.0
+        if much > 1.0 {
+            x *= 1.0 / much
+            y *= 1.0 / much
+            r.halt *= 1.0 / much
+        }
+    }
+    r.give(w, r.x.mul(x - r.across).add(r.y.mul(y - r.along)))
+    r.across = x
+    r.along = y
+}
+
 /// Before each World.step, for every tyre.
 pub fn Tyre.roll(mut t: Tyre, mut w: World, dt: f32) {
     let p = w.place(t.car)
     let up = p.turn.rot(t.up)
     let top = p.at.add(p.turn.rot(t.at))
-    t.on = NONE
+    let old: [f32; 5] = [0.0; 5]
+    let was = t.on
     t.load = 0.0
     t.slips = false
+    if t.ride != NONE && t.beat == w.beat && t.ride.to_u64() < w.rode.len() {
+        let r = t.ride.to_u64()
+        old = [w.rode[r].push, w.rode[r].bump, w.rode[r].across, w.rode[r].along, w.rode[r].halt]
+        t.load = (old[0] + old[1]) * w.steps.to_f32() / dt
+        t.slips = w.rode[r].slips
+    }
+    t.ride = NONE
+    t.on = NONE
+    t.skin = NONE
     t.hub = top.sub(up.mul(t.play))
     if w.mass[t.car.to_u64()].light == 0.0 || w.asleep(t.car) { return }
     let hit = w.first_but(top, up.mul(-1.0), t.play + t.wide, t.meets, t.car)
     if hit is .Some(h) {
         t.on = h.body
+        t.skin = h.skin
         t.hub = top.sub(up.mul(h.far - t.wide))
         let at = top.sub(up.mul(h.far))
-        let v = w.pace(t.car, at).sub(if h.body == 0 { v3(0.0, 0.0, 0.0) } else { w.pace(h.body, at) })
+        let axle = p.turn.rot(about(t.up, t.steer).rot(t.axle))
+        let ahead = axle.cross(h.out)
+        if ahead.size() < 0.1 { return }
+        ahead = ahead.unit()
+        let v = w.pace(t.car, at).sub(w.pace(h.body, at))
         let weight = t.share / w.mass[t.car.to_u64()].light
         let o = std.f32.TAU * t.hertz
-        // the spring, no harder than would stop it at once and throw it back
-        let push = std.f32.max(weight * (o * o * (t.play + t.wide - h.far) - 2.0 * t.damp * o * v.dot(h.out)), 0.0) * dt
-        push = std.f32.min(push, std.f32.max(0.0, 2.0 * weight * (1.0 - v.dot(h.out))))
-        t.load = push / dt
-        let axle = p.turn.rot(about(t.up, t.steer).rot(t.axle))
-        let ahead = axle.cross(h.out).unit()
-        let side = h.out.cross(ahead)
-        let fast = v.dot(ahead)
-        let across = 0.0 - v.dot(side) * t.share / w.ease_at(t.car, at, side)
-        let stop = std.f32.clamp(0.0 - fast * t.share / w.ease_at(t.car, at, ahead), 0.0 - t.brake * dt, t.brake * dt)
-        let along = t.drive * dt + stop
-        // both together no more than it holds
-        let (x, y) = (across / std.f32.max(t.side * push, 1.0e-9), along / std.f32.max(t.grip * push, 1.0e-9))
-        let much = std.f32.sqrt(x * x + y * y)
-        t.slips = much > 1.0
-        let k = if much > 1.0 { 1.0 / much } else { 1.0 }
-        let j = h.out.mul(push).add(side.mul(across * k)).add(ahead.mul(along * k))
-        w.kick(t.car.to_u64(), j, at.sub(w.mass[t.car.to_u64()].at))
-        if h.body != 0 && w.mass[h.body.to_u64()].light > 0.0 {
-            w.wake(h.body)
-            w.kick(h.body.to_u64(), j.mul(-1.0), at.sub(w.mass[h.body.to_u64()].at))
-        }
-        t.rolled += fast * dt / t.wide
+        let damp = if t.into >= 0.0 && v.dot(h.out) < 0.0 { t.into } else { t.damp }
+        if h.body != 0 && w.mass[h.body.to_u64()].light > 0.0 { w.wake(h.body) }
+        if was != h.body { old = [0.0; 5] }
+        let ground = if h.skin != NONE { w.skins[h.skin.to_u64()] } else { Skin { grip: 1.0 } }
+        t.ride = w.rides.len().to_u32()
+        t.beat = w.beat + 1
+        w.rides.push(Ride {
+            body: t.car, ground: h.body, n: h.out, x: h.out.cross(ahead), y: ahead, ra: at.sub(w.mid_of(t.car.to_u64())), rb: at.sub(w.mid_of(h.body.to_u64())), stiff: weight * o * o, slow: 2.0 * damp * weight * o, most: t.most, hold: 0.0, off: h.far - t.play - t.wide, room: h.far - t.wide - t.stop
+            side: t.side * ground.grip, grip: t.grip * ground.grip, drive: t.drive, brake: t.brake, drag: t.drag + ground.roll, feet: false, go: v3(0.0, 0.0, 0.0), force: 0.0, push: old[0], bump: old[1], across: old[2], along: old[3], halt: old[4], slips: false, mn: 0.0, mx: 0.0, my: 0.0
+        })
+        t.rolled += v.dot(ahead) * dt / t.wide
     } else { t.rolled += t.drive.signum() * dt * 10.0 }
 }
 /// Holds a body, such as someone who is not to fall over (Solid.steady), so high above the ground by a spring, and moves it towards a speed over ground with no more than `force` newtons. hold: how many
@@ -63,23 +137,24 @@ pub fn Tyre.roll(mut t: Tyre, mut w: World, dt: f32) {
 pub fn World.hover(mut w: World, b: u32, high: f32, hertz: f32, hold: f32, go: V3, force: f32, dt: f32) -> Option<Met> requires b.to_u64() < w.mass.len() && b > 0 {
     let i = b.to_u64()
     if w.mass[i].light == 0.0 { return .None }
-    let at = w.mass[i].at
+    let at = w.mid_of(i)
     let hit = w.first_but(at, v3(0.0, -1.0, 0.0), high * 1.4, 0xffff_ffff, b)
-    let under = if hit is .Some(h) { if h.body == 0 { v3(0.0, 0.0, 0.0) } else { w.pace(h.body, at.sub(v3(0.0, h.far, 0.0))) } } else { v3(0.0, 0.0, 0.0) }
-    let v = w.flux[i].speed().sub(under)
-    let weight = 1.0 / w.mass[i].light
-    let want = v3(go.x - v.x, 0.0, go.z - v.z).mul(weight)
-    let j = if want.size() > force * dt { want.mul(force * dt / want.size()) } else { want }
-    if go.size() > 0.0 || v.size() > 0.05 { w.wake(b) }
-    if hit is .Some(h) {
-        let o = std.f32.TAU * hertz
-        let push = weight * (o * o * (high - h.far) - 2.0 * o * v.y) - w.pull.y * weight * w.mass[i].fall
-        j.y = std.f32.max(push, 0.0 - hold) * dt
-        if h.body != 0 && w.mass[h.body.to_u64()].light > 0.0 {
-            w.wake(h.body)
-            w.kick(h.body.to_u64(), j.mul(-1.0), at.sub(v3(0.0, h.far, 0.0)).sub(w.mass[h.body.to_u64()].at))
-        }
+    if go.size() > 0.0 || w.flux[i].speed().size() > 0.05 { w.wake(b) }
+    if w.asleep(b) || dt <= 0.0 { return hit }
+    let (weight, o, zero) = (1.0 / w.mass[i].light, std.f32.TAU * hertz, v3(0.0, 0.0, 0.0))
+    let r = Ride {
+        body: b, ground: 0, n: v3(0.0, 1.0, 0.0), x: v3(1.0, 0.0, 0.0), y: v3(0.0, 0.0, 1.0), ra: zero, rb: zero, stiff: 0.0, slow: 0.0, most: 1.0e9, hold, off: 0.0, room: 1.0e6, side: 0.0, grip: 0.0, drive: 0.0, brake: 0.0, drag: 0.0
+        feet: true, go: v3(go.x, 0.0, go.z), force, push: 0.0, bump: 0.0, across: 0.0, along: 0.0, halt: 0.0, slips: false, mn: 0.0, mx: 0.0, my: 0.0
     }
-    if !w.asleep(b) { w.kick(i, j, v3(0.0, 0.0, 0.0)) }
+    if hit is .Some(h) {
+        r.ground = h.body
+        r.rb = if h.body == 0 { zero } else { at.sub(v3(0.0, h.far, 0.0)).sub(w.mid_of(h.body.to_u64())) }
+        r.stiff = weight * o * o
+        r.slow = 2.0 * weight * o
+        // stretched by its own weight it is as high as it should be
+        r.off = h.far - high + w.pull.y * w.mass[i].fall / (o * o)
+        if h.body != 0 && w.mass[h.body.to_u64()].light > 0.0 { w.wake(h.body) }
+    }
+    w.rides.push(r)
     hit
 }

@@ -2,39 +2,40 @@
 namespace bloodbox
 
 @derive(Copy)
-priv struct Still { body: u32, p: Pose }
+priv struct Still { body: u32, at: Spot, turn: Turn }
 /// Keeps the last so many steps. Only what moved is written down, so a world at rest takes no room.
-pub struct Tape { priv steps: Vec<Vec<Still>>, priv at: u64, pub count: u64, priv last: Vec<Pose>, priv begin: Vec<Pose> }
+pub struct Tape { priv steps: Vec<Vec<Still>>, priv at: u64, pub count: u64, priv last: Vec<Still>, priv begin: Vec<Still>, priv origin: Spot }
 pub fn Tape.new(steps: u64) -> Tape requires steps > 0 {
-    let t = Tape { steps: Vec.with_capacity<Vec<Still>>(steps), at: 0, count: 0, last: [], begin: [] }
+    let t = Tape { steps: Vec.with_capacity<Vec<Still>>(steps), at: 0, count: 0, last: [], begin: [], origin: spot(0.0, 0.0, 0.0) }
     for _ in 0..steps { t.steps.push([]) }
     t
 }
 /// After each World.step.
 pub fn Tape.note(mut t: Tape, w: World) {
     let n = t.steps.len()
+    t.origin = w.origin
     if t.count == n { // the oldest becomes part of where all began
-        for s in t.steps[t.at] { t.begin[s.body.to_u64()] = s.p }
+        for s in t.steps[t.at] { t.begin[s.body.to_u64()] = s }
     } else { t.count += 1 }
     t.steps[t.at].clear()
     for b in t.last.len()..w.mass.len() {
-        let p = w.place(b.to_u32())
-        t.last.push(p)
-        t.begin.push(p)
+        let s = w.still_of(b)
+        t.last.push(s)
+        t.begin.push(s)
     }
     for b in 1..w.mass.len() {
-        let p = w.place(b.to_u32())
-        let o = t.last[b]
-        if p.at.x == o.at.x && p.at.y == o.at.y && p.at.z == o.at.z && p.turn.x == o.turn.x && p.turn.y == o.turn.y && p.turn.z == o.turn.z && p.turn.w == o.turn.w { continue }
-        t.last[b] = p
-        t.steps[t.at].push(Still { body: b.to_u32(), p })
+        let (s, o) = (w.still_of(b), t.last[b])
+        if s.at.x == o.at.x && s.at.y == o.at.y && s.at.z == o.at.z && s.turn.x == o.turn.x && s.turn.y == o.turn.y && s.turn.z == o.turn.z && s.turn.w == o.turn.w { continue }
+        t.last[b] = s
+        t.steps[t.at].push(s)
     }
     t.at = (t.at + 1) % n
 }
-/// Where all were `ago` steps before the last one, by body. A number between two steps gives something between them. Put the same Vec in again each time.
+priv fn World.still_of(w: World, b: u64) -> Still { Still { body: b.to_u32(), at: w.mass[b].at.add(w.mass[b].turn.rot(w.mass[b].mid).mul(-1.0)), turn: w.mass[b].turn } }
+/// Where all were `ago` steps before the last one, by body, as the caller counted then. A number between two steps gives something between them. Put the same Vec in again each time.
 pub fn Tape.seen(t: Tape, ago: f32, mut out: Vec<Pose>) {
     out.clear()
-    for p in t.begin { out.push(p) }
+    for s in t.begin { out.push(Pose { turn: s.turn, at: s.at.sub(t.origin) }) }
     if t.count == 0 { return }
     let back = std.f32.clamp(ago, 0.0, (t.count - 1).to_f32())
     let whole = (t.count - 1).to_f32() - back
@@ -42,10 +43,10 @@ pub fn Tape.seen(t: Tape, ago: f32, mut out: Vec<Pose>) {
     let k = whole - upto.to_f32()
     let n = t.steps.len()
     let first = (t.at + n - t.count) % n
-    for i in 0..upto + 1 { for s in t.steps[(first + i) % n] { out[s.body.to_u64()] = s.p } }
+    for i in 0..upto + 1 { for s in t.steps[(first + i) % n] { out[s.body.to_u64()] = Pose { turn: s.turn, at: s.at.sub(t.origin) } } }
     if k > 0.001 && upto + 1 < t.count { for s in t.steps[(first + upto + 1) % n] {
         let p = out[s.body.to_u64()]
-        out[s.body.to_u64()] = Pose { turn: p.turn.toward(s.p.turn, k), at: p.at.add(s.p.at.sub(p.at).mul(k)) }
+        out[s.body.to_u64()] = Pose { turn: p.turn.toward(s.turn, k), at: p.at.add(s.at.sub(t.origin).sub(p.at).mul(k)) }
     } }
 }
 
@@ -57,10 +58,10 @@ pub fn World.strokes(w: World, near: V3, far: f32, mut out: Vec<Stroke>) {
     for k in 0..w.parts.len() {
         if !w.parts[k].alive { continue }
         let b = w.parts[k].body.to_u64()
-        let (low, high) = (w.parts[k].low, w.parts[k].high)
+        let (low, high) = (w.origin.less(w.parts[k].low), w.origin.less(w.parts[k].high))
         if least_of(high, most_of(low, near)).sub(near).size() > far { continue }
         let kind: u32 = if w.mass[b].light == 0.0 { 2 } else if w.mass[b].nap != NONE { 1 } else { 0 }
-        let p = Pose { turn: w.mass[b].turn, at: w.mass[b].at }.after(Pose { turn: w.parts[k].turn, at: w.parts[k].at })
+        let p = w.posed(k)
         let h = w.parts[k].half
         match w.parts[k].form {
             .Box => Hull.block(h).drawn(p, kind, mut out)
@@ -89,14 +90,14 @@ pub fn World.strokes(w: World, near: V3, far: f32, mut out: Vec<Stroke>) {
         let i = t.to_u64()
         let (a, b) = (w.touches[i].a.to_u64(), w.touches[i].b.to_u64())
         for k in 0..w.touches[i].n.to_u64() {
-            let at = w.mass[b].at.add(w.mass[b].turn.rot(w.touches[i].on_b[k]))
+            let at = w.mid_of(b).add(w.mass[b].turn.rot(w.touches[i].on_b[k]))
             if at.sub(near).size() < far { out.push(Stroke { a: at, b: at.add(w.mass[a].turn.rot(w.touches[i].out).mul(0.2)), kind: 3 }) }
         }
     }
     for j in 0..w.joints.len() {
         if w.joints[j].broken { continue }
         let (a, b) = w.ends(j)
-        let m = w.mass[w.joints[j].b.to_u64()].at
+        let m = w.mid_of(w.joints[j].b.to_u64())
         if b.sub(near).size() > far { continue }
         out.push(Stroke { a, b, kind: 4 })
         out.push(Stroke { a: b, b: m, kind: 4 })

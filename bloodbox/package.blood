@@ -1,6 +1,6 @@
 Package {
     name: "bloodbox"
     version: "0.1.0"
-    caps: []
+    caps: [.Scheduler]
     test_caps: [.Scheduler]
 }

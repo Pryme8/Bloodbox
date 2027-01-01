@@ -3,5 +3,5 @@ Package {
     version: "0.1.0"
     entry: "race.main"
     caps: [.Stdio, .Env, .Scheduler]
-    deps: [Dep { name: "bloodbox" }]
+    deps: [Dep { name: "bloodbox", caps: [.Scheduler] }]
 }

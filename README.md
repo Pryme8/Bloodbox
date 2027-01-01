@@ -1,6 +1,6 @@
 # Bloodbox
 
-3D physics in [Blood](https://github.com/anomalyco/blood): boxes, balls, rods, hulls and triangle ground; joints with springs and motors, chains, wheels; cars on tyres, ledges one jumps up through, gates, sweeps, playback, and someone who walks. On one thread or several. The design is learnt from Erin Catto's [Box3D](https://github.com/erincatto/box3d) (MIT); the code is Blood's own. Made beside [BloodOfBabylon](https://github.com/Pryme8/BloodOfBabylon), and needs nothing from it.
+3D physics in [Blood](https://github.com/anomalyco/blood): boxes, balls, rods, hulls and triangle ground; joints with springs and motors, chains, wheels; cars on tyres, ledges one jumps up through, gates, sweeps, recordings that play back to the last bit, worlds of any size, and someone who walks. On one thread or several. The design is learnt from Erin Catto's [Box3D](https://github.com/erincatto/box3d) (MIT); the code is Blood's own. Made beside [BloodOfBabylon](https://github.com/Pryme8/BloodOfBabylon), and needs nothing from it.
 
 **This is early**: a day old. See [what is there and what is not](PARITY.md).
 
@@ -15,7 +15,7 @@ let p = w.place(crate)
 Put it in your `package.blood`:
 
 ```blood
-Dep { name: "bloodbox", source: .Git { url: "https://github.com/Pryme8/Bloodbox.git", branch: "main", path: "bloodbox" } }
+Dep { name: "bloodbox", source: .Git { url: "https://github.com/Pryme8/Bloodbox.git", branch: "main", path: "bloodbox" }, caps: [.Scheduler] }
 ```
 
 On several threads, provide `std.tasks.PoolTasks` where the program begins and call `w.step_on(1.0 / 60.0, 4)`. The numbers come out the same on one thread as on eight.

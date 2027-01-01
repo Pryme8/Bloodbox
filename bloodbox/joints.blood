@@ -10,12 +10,13 @@ pub enum Joins { Hold, Ball, Hinge, Rope, Slide, Pull, Upright, Motor, Lock }
 /// a, b: bodies; a may be 0, the world. on_a, on_b: where it sits, from the middle of each one's weight. turn: how b is turned, seen from a, when nothing pulls. way: what a hinge turns about or a
 /// slide runs along, in a's space. least, most: radians or metres. force: up to how many newton metres it resists turning, or, with `drive`, how hard a hinge is made to turn at so many radians a second,
 /// a slide to run at so many metres. breaks: how many newtons tear it, 0 for never. hertz: if not 0, a spring that swings so often a second: it makes a Hold give, draws a hinge or a slide to `aim`, a
-/// ball to how it was made, and a rope to be `long`. damp: 1 stops it without swinging.
+/// ball to `pose`, seen from how it was made, and a rope to be `long`. damp: 1 stops it without swinging.
+/// whirl: the spin, in a's space, that a ball is driven at with up to `force` newton metres: a motor for it.
 pub struct Tether {
     pub how: Joins, pub a: u32, pub b: u32, pub on_a: V3, pub on_b: V3, pub turn: Turn, pub way: V3, pub least: f32, pub most: f32, pub long: f32, pub drive: f32, pub force: f32, pub breaks: f32, pub broken: bool
-    pub hertz: f32, pub damp: f32, pub aim: f32, pub go: V3, pub whirl: V3, pub torque: f32, pub locks: u32, pub twist_least: f32, pub twist_most: f32
+    pub hertz: f32, pub damp: f32, pub aim: f32, pub go: V3, pub whirl: V3, pub torque: f32, pub locks: u32, pub twist_least: f32, pub twist_most: f32, pub pose: Turn
     priv twist_axis: V3, priv twist_at: f32, priv twist_low: f32, priv twist_high: f32
-    priv me: u32, priv live: bool, priv pull: V3, priv bend: V3, priv low: f32, priv high: f32, priv rub: V3, priv bounce: V3
+    home: Spot, priv me: u32, priv live: bool, priv pull: V3, priv bend: V3, priv low: f32, priv high: f32, priv rub: V3, priv bounce: V3
     priv ra: V3, priv rb: V3, priv gap: V3, priv axis: V3, priv angle: f32, priv off: V3, priv point: [f32; 6], priv bulk: [f32; 6], priv one: f32
 }
 
@@ -41,29 +42,45 @@ priv fn twist(q: Turn, way: V3) -> f32 {
 }
 
 /// Where the middle of a body's weight is.
-fn World.stand(w: World, b: u32) -> Pose { Pose { at: w.mass[b.to_u64()].at, turn: w.mass[b.to_u64()].turn } }
+fn World.stand(w: World, b: u32) -> Pose { Pose { at: if b == 0 { v3(0.0, 0.0, 0.0) } else { w.mid_of(b.to_u64()) }, turn: w.mass[b.to_u64()].turn } }
 /// Joins two bodies as they stand now, at a place in the world. Change what you like in w.joints[the answer]. Two that are joined do not feel each other.
 pub fn World.join(mut w: World, how: Joins, a: u32, b: u32, at: V3, way: V3) -> u64 requires b.to_u64() < w.mass.len() && a.to_u64() < w.mass.len() {
+    if w.say(JOIN) {
+        w.film.u(joins_no(how))
+        w.film.u(a)
+        w.film.u(b)
+        w.film.v(at)
+        w.film.v(way)
+    }
     let (p, q) = (w.stand(a), w.stand(b))
     let (ia, ib) = (p.turn.back(), q.turn.back())
     let zero = v3(0.0, 0.0, 0.0)
     w.ties = true
-    w.joints.push(Tether {
+    let t = Tether {
         how, a, b, on_a: ia.rot(at.sub(p.at)), on_b: ib.rot(at.sub(q.at)), turn: ia.after(q.turn), way: if way.size() > 0.0 { ia.rot(way.unit()) } else { v3(0.0, 1.0, 0.0) }, least: -1.0e9, most: 1.0e9, long: 0.0, drive: 0.0, force: 0.0, breaks: 0.0, broken: false
-        hertz: 0.0, damp: 1.0, aim: 0.0, go: zero, whirl: zero, torque: 0.0, locks: 0, twist_least: -1.0e9, twist_most: 1.0e9
+        hertz: 0.0, damp: 1.0, aim: 0.0, go: zero, whirl: zero, torque: 0.0, locks: 0, twist_least: -1.0e9, twist_most: 1.0e9, pose: NO_TURN
         twist_axis: zero, twist_at: 0.0, twist_low: 0.0, twist_high: 0.0
-        me: 0, live: false, pull: zero, bend: zero, low: 0.0, high: 0.0, rub: zero, bounce: zero, ra: zero, rb: zero, gap: zero, axis: zero, angle: 0.0, off: zero, point: [0.0; 6], bulk: [0.0; 6], one: 0.0
-    })
-    w.strains.push(Strain.new())
-    w.knot((w.joints.len() - 1).to_u32())
+        home: w.origin, me: 0, live: false, pull: zero, bend: zero, low: 0.0, high: 0.0, rub: zero, bounce: zero, ra: zero, rb: zero, gap: zero, axis: zero, angle: 0.0, off: zero, point: [0.0; 6], bulk: [0.0; 6], one: 0.0
+    }
+    // the numbers of those let go are used again
+    let j = w.free_joint.pop() ?? w.joints.len()
+    if j == w.joints.len() {
+        w.joints.push(move t)
+        w.strains.push(Strain.new())
+    } else {
+        w.joints[j] = move t
+        for k in 0u64..18 { w.strains[j].set(k, 0.0) }
+        if j < w.film.joints.len() { w.film.joints[j] = [NONE; 46] }
+    }
+    w.knot(j.to_u32())
     if a != 0 {
         let _ = w.bound.put(pair_key(a, b))
         w.mass[a.to_u64()].joined = true
         w.mass[b.to_u64()].joined = true
-        w.wake(a)
+        w.stir(a)
     }
-    w.wake(b)
-    w.joints.len() - 1
+    w.stir(b)
+    j
 }
 pub fn pair_key(a: u32, b: u32) -> u64 { (std.num.min(a, b).to_u64() << 32) | std.num.max(a, b).to_u64() }
 /// Gives a joint a colour that none of its bodies' other joints has.
@@ -94,20 +111,26 @@ fn Tether.keep(t: Tether, all: [Strain]) {
 pub fn World.strain(w: World, j: u64, dt: f32) -> f32 requires j < w.joints.len() {
     (if w.joints[j].how == .Rope { w.strains[j].get(10) } else { v3(w.strains[j].get(0), w.strains[j].get(1), w.strains[j].get(2)).size() }) * w.steps.to_f32() / dt
 }
-/// Lets go.
+/// Lets go. The joint's number may be given to the next one that is made.
 pub fn World.untie(mut w: World, j: u64) requires j < w.joints.len() {
     if w.joints[j].broken { return }
+    if w.say(UNTIE) { w.film.u(j.to_u32()) }
+    w.cut(j)
+}
+fn World.cut(mut w: World, j: u64) {
+    w.free_joint.push(j)
     w.joints[j].broken = true
     for q in 0..w.knots.len() {
         for i in 0..w.knots[q].len() { if w.knots[q][i] == j.to_u32() {
             let _ = w.knots[q].swap_remove(i) ?? 0
+            if q != LAST_COLOUR { for k in [w.joints[j].a.to_u64(), w.joints[j].b.to_u64()] { w.mass[k].knots = w.mass[k].knots & (0xffff_ffff ^ (1u32 << q.to_u32())) } }
             break
         } }
     }
     let (a, b) = (w.joints[j].a, w.joints[j].b)
     w.bound.take(pair_key(a, b))
-    w.wake(a)
-    w.wake(b)
+    w.stir(a)
+    w.stir(b)
 }
 pub fn World.ball(mut w: World, a: u32, b: u32, at: V3, most: f32) -> u64 requires b.to_u64() < w.mass.len() && a.to_u64() < w.mass.len() {
     let j = w.join(.Ball, a, b, at, v3(0.0, 0.0, 0.0))
@@ -141,12 +164,28 @@ pub fn World.flatten(mut w: World, b: u32, way: V3) -> u64 requires b.to_u64() <
     w.joints[j].locks = 8 | (if way.x != 0.0 { 1 } else if way.y != 0.0 { 2 } else { 4 })
     j
 }
-/// A hand that holds b where it is taken, with up to so many newtons: move it by w.joints[j].on_a, and World.untie lets go.
+/// A hand that holds b where it is taken, with up to so many newtons: move it with World.lead, and World.untie lets go.
 pub fn World.grab(mut w: World, b: u32, at: V3, force: f32) -> u64 requires b.to_u64() < w.mass.len() {
     let j = w.join(.Pull, 0, b, at, v3(0.0, 0.0, 0.0))
     w.joints[j].hertz = 5.0
     w.joints[j].force = force
     j
+}
+/// Moves a hand, or whatever else holds on to the world.
+pub fn World.lead(mut w: World, j: u64, at: V3) requires j < w.joints.len() {
+    w.joints[j].home = w.origin
+    w.joints[j].on_a = at
+    w.wake(w.joints[j].b)
+}
+/// Two bodies that go through each other, as if they were joined.
+pub fn World.ignore(mut w: World, a: u32, b: u32) requires a.to_u64() < w.mass.len() && b.to_u64() < w.mass.len() {
+    if w.say(IGNORE) {
+        w.film.u(a)
+        w.film.u(b)
+    }
+    let _ = w.bound.put(pair_key(a, b))
+    w.mass[a.to_u64()].joined = true
+    w.mass[b.to_u64()].joined = true
 }
 /// A wheel on a spring: a hub that slides up and down under the car, and the wheel that turns about it. Returns the joint of the spring, and that of the axle, whose `drive` and `force` are the motor and
 /// the brake. World.steer turns it.
@@ -159,8 +198,7 @@ pub fn World.wheel(mut w: World, car: u32, wheel: u32, up: V3, axle: V3, play: f
     w.joints[s].hertz = hertz * k
     w.joints[s].damp = 0.7 * k
     let h = w.hinge(hub, wheel, at, axle, -1.0e9, 1.0e9)
-    let _ = w.bound.put(pair_key(car, wheel))
-    w.mass[wheel.to_u64()].joined = true
+    w.ignore(car, wheel)
     (s, h)
 }
 /// Turns the wheel whose axle is joint h and spring joint s, radians to the right.
@@ -201,7 +239,9 @@ pub fn World.chain(mut w: World, a: u32, from: V3, b: u32, to: V3, links: u32, w
 /// The two ends of a joint in the world, for drawing it.
 pub fn World.ends(w: World, j: u64) -> (V3, V3) requires j < w.joints.len() {
     let (a, b) = (w.stand(w.joints[j].a), w.stand(w.joints[j].b))
-    (a.at.add(a.turn.rot(w.joints[j].on_a)), b.at.add(b.turn.rot(w.joints[j].on_b)))
+    // where the world itself was held when it was joined
+    let from = w.joints[j].home.sub(w.origin)
+    ((if w.joints[j].a == 0 { from } else { a.at }).add(a.turn.rot(w.joints[j].on_a)), (if w.joints[j].b == 0 { from } else { b.at }).add(b.turn.rot(w.joints[j].on_b)))
 }
 /// How far a hinge has turned from how it was made, radians, between minus and plus half a turn.
 pub fn World.angle(w: World, j: u64) -> f32 requires j < w.joints.len() {
@@ -225,6 +265,9 @@ priv fn cross_mass(ma: f32, ba: [f32; 6], ra: V3, mb: f32, bb: [f32; 6], rb: V3)
     }
     m
 }
+/// From the middle of a to that of b; the world's is where its places were counted from when they were joined.
+@inline
+fn World.across(w: World, t: Tether) -> V3 { (if t.b == 0 { t.home } else { w.mass[t.b.to_u64()].at }).sub(if t.a == 0 { t.home } else { w.mass[t.a.to_u64()].at }) }
 /// Before the small steps: where it is, how far off, and what its bodies make of a push.
 pub fn Tether.ready(mut t: Tether, w: World, me: u64, h: f32) {
     t.me = me.to_u32()
@@ -249,7 +292,7 @@ pub fn Tether.ready(mut t: Tether, w: World, me: u64, h: f32) {
     let (ra, rb) = (qa.rot(t.on_a), qb.rot(t.on_b))
     t.ra = ra
     t.rb = rb
-    t.gap = w.mass[b].at.add(rb).sub(w.mass[a].at).sub(ra)
+    t.gap = w.across(t).add(rb).sub(ra)
     for i in 0u64..6 { t.bulk[i] = ba[i] + bb[i] }
     let how = t.how
     if how == .Slide {
@@ -280,7 +323,7 @@ pub fn Tether.ready(mut t: Tether, w: World, me: u64, h: f32) {
             t.off = as_way(off.after(about(n, 0.0 - arc)))
         } else {
             let e = as_way(off)
-            t.off = e
+            t.off = if how == .Ball && t.hertz > 0.0 { as_way(qb.after(qa.after(t.pose).after(t.turn).back())) } else { e }
             if twisted && how == .Ball {
                 // how far it is turned about its own way, and how far that way leans, apart
                 let n = qa.rot(t.way)
@@ -323,7 +366,7 @@ pub fn Tether.warm(t: Tether, w: World) {
 }
 /// One push of something that may only be pushed one way. room: how far it still may go.
 @inline
-priv fn stopped(had: f32, room: f32, speed: f32, one: f32, h: f32, s: [f32; 3], pushes: bool) -> f32 {
+fn stopped(had: f32, room: f32, speed: f32, one: f32, h: f32, s: [f32; 3], pushes: bool) -> f32 {
     let (bias, scale, ease) = if room > 0.0 { (room / h, 1.0f32, 0.0f32) } else if pushes { (std.f32.max(s[0] * room, -4.0), s[1], s[2]) } else { (0.0f32, 1.0f32, 0.0f32) }
     std.f32.max(0.0, had - one * scale * (speed + bias) - ease * had)
 }
@@ -358,9 +401,10 @@ pub fn Tether.solve(mut t: Tether, w: World, h: f32, pushes: bool) {
             if force > 0.0 {
                 let had = t.rub
                 let r = w.flux[b].spin().sub(w.flux[a].spin())
+                if how == .Ball { r = r.sub(w.mass[a].turn.rot(t.whirl)) }
                 let now = had
                 if how == .Hinge { now = n.mul(std.f32.clamp(had.dot(n) - t.one * (r.dot(n) - t.drive), 0.0 - force * h, force * h)) } else {
-                    now = had.sub(r.mul(t.one))
+                    now = had.sub(times(undone(t.bulk), r))
                     let s = now.size()
                     if s > force * h { now = now.mul(force * h / s) }
                 }

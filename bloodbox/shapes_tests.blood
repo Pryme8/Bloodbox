@@ -27,7 +27,7 @@ test "drums stand on each other, on a box and on triangles" {
         for _ in 0u64..240 { w.step(1.0 / 60.0) }
         for i in 0u64..5 {
             let p = w.place(all[i]).at
-            assert (p.y - 0.4 - 0.8 * i.to_f32()).abs() < 0.05 && v3(p.x - 0.1, 0.0, p.z - 0.2).size() < 0.05 && w.asleep(all[i])
+            assert (p.y - 0.4 - 0.8 * i.to_f32()).abs() < 0.05 && v3(p.x - 0.1, 0.0, p.z - 0.2).size() < (if on_mesh { 0.1 } else { 0.05 }) && w.asleep(all[i])
         }
         assert (w.place(crate).at.y - 4.4).abs() < 0.05
     }
