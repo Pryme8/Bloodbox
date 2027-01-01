@@ -268,6 +268,8 @@ pub fn World.tie_solve(mut w: World, h: f32, pushes: bool) {
         // and the place itself
         let (ra, rb) = (qa.rot(w.joints[j].ra), qb.rot(w.joints[j].rb))
         let went = v3(fb.v[6] - fa.v[6], fb.v[7] - fa.v[7], fb.v[8] - fa.v[8]).add(rb.sub(w.joints[j].rb)).sub(ra.sub(w.joints[j].ra))
+        // pushed at the arms it began the step with, as what the bodies make of a push is also that of then: to mix the two would make speed out of nothing
+        let (ra, rb) = (w.joints[j].ra, w.joints[j].rb)
         let speed = w.flux[b].speed().add(w.flux[b].spin().cross(rb)).sub(w.flux[a].speed()).sub(w.flux[a].spin().cross(ra))
         let p = v3(0.0, 0.0, 0.0)
         if how == .Rope {

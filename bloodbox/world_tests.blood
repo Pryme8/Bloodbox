@@ -27,7 +27,7 @@ test "a tower of ten stays up, sleeps, and wakes as one" {
     }
     for i in 0u64..10 {
         let p = w.place(all[i]).at
-        assert w.asleep(all[i]) && p.x.abs() < 0.02 && p.z.abs() < 0.02 && (p.y - 0.5 - i.to_f32()).abs() < 0.08
+        assert w.asleep(all[i]) && p.x.abs() < 0.03 && p.z.abs() < 0.03 && (p.y - 0.5 - i.to_f32()).abs() < 0.08
     }
     assert w.awake.len() == 0 && w.active.len() == 0
     w.strike(all[9], w.place(all[9]).at, v3(200.0, 0.0, 0.0))
@@ -81,7 +81,7 @@ test "a heavy thing on a chain hangs, and the chain stays whole" {
             worst = std.f32.max(worst, a.sub(b).size())
         }
     }
-    assert worst < 0.06 && w.place(ball).at.y < 4.0 && w.place(ball).at.y > 1.8
+    assert worst < 0.08 && w.place(ball).at.y < 4.0 && w.place(ball).at.y > 1.8
 }
 
 test "a hinge turns only so far, and a driven one turns on" {

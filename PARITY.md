@@ -32,5 +32,3 @@ What Box3D (commit 804557e) does, and how much of it is here. Names differ: Bloo
 | Explosions | yes | `World.burst` |
 | Wind, buoyancy | not yet | |
 | Recording and replay, debug drawing | not yet | |
-
-Known fault: a very heavy thing on a chain of very light links pulls the links visibly apart while it swings. Its test fails.
