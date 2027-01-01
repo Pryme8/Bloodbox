@@ -2,6 +2,6 @@ Package {
     name: "race"
     version: "0.1.0"
     entry: "race.main"
-    caps: [.Stdio, .Scheduler]
+    caps: [.Stdio, .Env, .Scheduler]
     deps: [Dep { name: "bloodbox" }]
 }

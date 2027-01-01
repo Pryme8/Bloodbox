@@ -38,11 +38,16 @@ fn lay(name: str) -> (bloodbox.World, u64) {
     } }
     (w, 100)
 }
-pub fn main() needs { std.sys.Stdio } {
-    provide { std.tasks.PoolTasks } { for workers in [1u64, 4, 6, 8] { all_of(workers) } }
+/// race 8 large many: eight threads, those scenes. Nothing: all of it.
+pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+    let args = std.os.args()
+    let workers: u64 = 1
+    let names: Vec<str> = []
+    for i in 0..args.len() { if args[i] == "1" || args[i] == "4" || args[i] == "6" || args[i] == "8" { workers = (args[i].byte(0) - 48).to_u64() } else { names.push(args[i].clone()) } }
+    if names.len() == 0 { for n in ["large", "many", "rain", "joints"] { names.push(n.clone()) } }
+    provide { std.tasks.PoolTasks } { all_of(workers, names) }
 }
-fn all_of(workers: u64) needs { std.sys.Stdio, std.tasks.Tasks } {
-    let names = ["large", "many", "rain", "joints"]
+fn all_of(workers: u64, names: Vec<str>) needs { std.sys.Stdio, std.tasks.Tasks } {
     for name in names {
         let (w, steps) = lay(name)
         let from = std.perf.now_ns()
