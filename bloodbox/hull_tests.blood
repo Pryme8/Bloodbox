@@ -21,3 +21,38 @@ test "how near two shapes are, and how far one can go" {
     let inside = Core.of(.Rod, v3(0.1, 0.2, 0.1), .None, o)
     assert inside.near(a).far < 0.001
 }
+
+test "two shapes touch by their sides and edges if and only if nothing is between them" {
+    let seed: u32 = 7
+    let (touched, apart) = (0u64, 0u64)
+    for round in 0u64..400 {
+        let (p, q): (Vec<V3>, Vec<V3>) = ([], [])
+        for _ in 0u64..12 { p.push(v3(chance(mut seed), chance(mut seed), chance(mut seed))) }
+        for _ in 0u64..9 { q.push(v3(chance(mut seed), chance(mut seed), chance(mut seed))) }
+        let (a, b) = (Hull.round(p) ?? Hull.block(v3(1.0, 1.0, 1.0)), if round % 3 == 0 { Hull.block(v3(0.5, 0.7, 0.9)) } else { Hull.round(q) ?? Hull.block(v3(1.0, 1.0, 1.0)) })
+        for _ in 0u64..50 {
+            let at = Pose { turn: about(v3(chance(mut seed), chance(mut seed), chance(mut seed) + 0.01).unit(), chance(mut seed) * 3.0), at: v3(chance(mut seed), chance(mut seed), chance(mut seed)).mul(1.9) }
+            let (c, d) = (Core { n: a.n.to_u64(), p: a.points, r: 0.0 }, Core { n: b.n.to_u64(), p: b.points, r: 0.0 })
+            for i in 0..d.n { d.p[i] = at.at.add(at.turn.rot(b.points[i])) }
+            let far = c.near(d).far
+            let m = Meeting { n: 0, apart: 0.0, out: v3(0.0, 1.0, 0.0), on_a: [v3(0.0, 0.0, 0.0); 8], on_b: [v3(0.0, 0.0, 0.0); 8], id: [0; 8], gap: [0.0; 8] }
+            m.hulls(a, b, at, 0.0, 255)
+            if far > 0.002 {
+                apart += 1
+                // and it never says farther apart than they are, or something would be missed
+                assert m.n == 0 && m.apart > 0.0 && m.apart < far + 0.001
+            } else if far < 1.0e-4 {
+                touched += 1
+                // a tenth of a millimetre is as good as touching
+                assert m.apart < 0.001
+                m.hulls(a, b, at, NEAR, 255)
+                assert m.n > 0
+            }
+        }
+    }
+    assert touched > 500 && apart > 500
+}
+fn chance(mut seed: u32) -> f32 {
+    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223)
+    (seed >> 8).to_f32() / 8_388_608.0 - 1.0
+}

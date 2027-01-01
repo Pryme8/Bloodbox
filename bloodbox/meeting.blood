@@ -1,8 +1,8 @@
 /// Where two shapes touch: boxes by the axis on which they are least deep in each other (Gottschalk and others, 1996) and one face cut to the other, balls and rods by the nearest places of two lines.
 namespace bloodbox
 
-/// out: from the first shape to the second. on_a, on_b: on either surface. gap: below 0 where they are in each other. id: says from one picture to the next that it is the same place.
-pub struct Meeting { pub n: u32, pub out: V3, pub on_a: [V3; 8], pub on_b: [V3; 8], pub id: [u32; 8], pub gap: [f32; 8] }
+/// apart: if nothing touches, how far apart they are at least. out: from the first shape to the second. on_a, on_b: on either surface. gap: below 0 where they are in each other. id: says from one picture to the next that it is the same place.
+pub struct Meeting { pub n: u32, pub apart: f32, pub out: V3, pub on_a: [V3; 8], pub on_b: [V3; 8], pub id: [u32; 8], pub gap: [f32; 8] }
 
 @inline
 priv fn part_of(v: V3, i: u64) -> f32 { if i == 0 { v.x } else if i == 1 { v.y } else { v.z } }
@@ -41,11 +41,17 @@ priv fn Meeting.boxes(mut m: Meeting, ha: V3, b: Pose, hb: V3, reach: f32) {
     // faces of a
     let sa = [p.x.abs() - ha.x - hb.x * x.x.abs() - hb.y * y.x.abs() - hb.z * z.x.abs(), p.y.abs() - ha.y - hb.x * x.y.abs() - hb.y * y.y.abs() - hb.z * z.y.abs(), p.z.abs() - ha.z - hb.x * x.z.abs() - hb.y * y.z.abs() - hb.z * z.z.abs()]
     let i: u64 = if sa[0] >= sa[1] && sa[0] >= sa[2] { 0 } else if sa[1] >= sa[2] { 1 } else { 2 }
-    if sa[i] > reach { return }
+    if sa[i] > reach {
+        m.apart = sa[i]
+        return
+    }
     let d = [p.dot(x), p.dot(y), p.dot(z)]
     let sb = [d[0].abs() - hb.x - ha.x * x.x.abs() - ha.y * x.y.abs() - ha.z * x.z.abs(), d[1].abs() - hb.y - ha.x * y.x.abs() - ha.y * y.y.abs() - ha.z * y.z.abs(), d[2].abs() - hb.z - ha.x * z.x.abs() - ha.y * z.y.abs() - ha.z * z.z.abs()]
     let j: u64 = if sb[0] >= sb[1] && sb[0] >= sb[2] { 0 } else if sb[1] >= sb[2] { 1 } else { 2 }
-    if sb[j] > reach { return }
+    if sb[j] > reach {
+        m.apart = sb[j]
+        return
+    }
     let best = std.f32.max(sa[i], sb[j])
     // edges against edges
     let edge: f32 = -1.0e9
@@ -63,7 +69,10 @@ priv fn Meeting.boxes(mut m: Meeting, ha: V3, b: Pose, hb: V3, reach: f32) {
             let rb = hb.x * x.dot(l).abs() + hb.y * y.dot(l).abs() + hb.z * z.dot(l).abs()
             let k = 1.0 / l2.sqrt()
             let s = (t.abs() - ra - rb) * k
-            if s > reach { return }
+            if s > reach {
+                m.apart = s
+                return
+            }
             if s > edge {
                 edge = s
                 ei = u
@@ -210,7 +219,10 @@ priv fn Meeting.rod_on_box(mut m: Meeting, h: V3, b: Pose, half: f32, r: f32, re
     let c = into_box(s, h)
     let e = s.sub(c)
     let far = e.size()
-    if far - r > reach { return }
+    if far - r > reach {
+        m.apart = far - r
+        return
+    }
     let (i, side) = (0u64, 1.0f32)
     if far > 1.0e-4 {
         let n = e.mul(1.0 / far)
@@ -273,7 +285,10 @@ priv fn Meeting.rods(mut m: Meeting, la: f32, ra: f32, b: Pose, lb: f32, rb: f32
     s = std.f32.clamp(c.y + k * t, 0.0 - la, la)
     let d = c.add(w.mul(t)).sub(v3(0.0, s, 0.0))
     let far = d.size()
-    if far - ra - rb > reach { return }
+    if far - ra - rb > reach {
+        m.apart = far - ra - rb
+        return
+    }
     let n = if far > 1.0e-5 { d.mul(1.0 / far) } else { v3(1.0, 0.0, 0.0) }
     m.out = n
     // side by side they touch in two places
@@ -377,7 +392,10 @@ pub fn Meeting.hulls(mut m: Meeting, a: Hull, b: Hull, p: Pose, reach: f32, bare
         let d: f32 = 1.0e9
         for i in 0..b.n.to_u64() { d = std.f32.min(d, a.sides[s].out.dot(w[i])) }
         d -= a.sides[s].off
-        if d > reach { return }
+        if d > reach {
+            m.apart = d
+            return
+        }
         if d > sa {
             sa = d
             ia = s
@@ -391,27 +409,68 @@ pub fn Meeting.hulls(mut m: Meeting, a: Hull, b: Hull, p: Pose, reach: f32, bare
         let d: f32 = 1.0e9
         for i in 0..a.n.to_u64() { d = std.f32.min(d, b.sides[s].out.dot(u[i])) }
         d -= b.sides[s].off
-        if d > reach { return }
+        if d > reach {
+            m.apart = d
+            return
+        }
         if d > sb {
             sb = d
             ib = s
         }
     }
     let (se, ea, eb, eo) = (-1.0e9f32, 0u64, 0u64, v3(0.0, 1.0, 0.0))
-    for i in 0..a.edge_count.to_u64() {
-        let (a0, a1) = (a.points[a.edges[i][0].to_u64()], a.points[a.edges[i][1].to_u64()])
-        let e = a1.sub(a0)
-        for j in 0..b.edge_count.to_u64() {
-            let b0 = w[b.edges[j][0].to_u64()]
-            let f = w[b.edges[j][1].to_u64()].sub(b0)
-            let c = e.cross(f)
-            let l2 = c.dot(c)
-            if l2 < 1.0e-5 * e.dot(e) * f.dot(f) { continue }
-            for s in [1.0f32, -1.0] {
-                let n = c.mul(s / l2.sqrt())
+    if a.side_count == 2 || b.side_count == 2 {
+        for i in 0..a.edge_count.to_u64() {
+            let (a0, a1) = (a.points[a.edges[i][0].to_u64()], a.points[a.edges[i][1].to_u64()])
+            let e = a1.sub(a0)
+            for j in 0..b.edge_count.to_u64() {
+                let b0 = w[b.edges[j][0].to_u64()]
+                let f = w[b.edges[j][1].to_u64()].sub(b0)
+                let c = e.cross(f)
+                let l2 = c.dot(c)
+                if l2 < 1.0e-5 * e.dot(e) * f.dot(f) { continue }
+                for s in [1.0f32, -1.0] {
+                    let n = c.mul(s / l2.sqrt())
+                    let d = b0.sub(a0).dot(n)
+                    if d <= se || !a.leads(i, n) || !b.leads(j, back.turn.rot(n.mul(-1.0))) { continue }
+                    if d > reach {
+                m.apart = d
+                return
+            }
+                    se = d
+                    ea = i
+                    eb = j
+                    eo = n
+                }
+            }
+        }
+    } else {
+        // two edges make a side of the one shape less the other only if the arcs between their sides' ways cross on a ball (Gregorius, 2013): that is soon told, and few do
+        let (ways, arcs) = ([v3(0.0, 0.0, 0.0); 60], [v3(0.0, 0.0, 0.0); 90])
+        for i in 0..b.side_count.to_u64() { ways[i] = p.turn.rot(b.sides[i].out).mul(-1.0) }
+        for j in 0..b.edge_count.to_u64() { arcs[j] = ways[b.edges[j][3].to_u64()].cross(ways[b.edges[j][2].to_u64()]) }
+        for i in 0..a.edge_count.to_u64() {
+            let (u, v) = (a.sides[a.edges[i][2].to_u64()].out, a.sides[a.edges[i][3].to_u64()].out)
+            let arc = v.cross(u)
+            let a0 = a.points[a.edges[i][0].to_u64()]
+            let e = a.points[a.edges[i][1].to_u64()].sub(a0)
+            for j in 0..b.edge_count.to_u64() {
+                let (x, y) = (ways[b.edges[j][2].to_u64()].dot(arc), ways[b.edges[j][3].to_u64()].dot(arc))
+                if x * y >= 0.0 { continue }
+                let (q, r) = (u.dot(arcs[j]), v.dot(arcs[j]))
+                if q * r >= 0.0 || x * r <= 0.0 { continue }
+                let b0 = w[b.edges[j][0].to_u64()]
+                let f = w[b.edges[j][1].to_u64()].sub(b0)
+                let c = e.cross(f)
+                let l2 = c.dot(c)
+                if l2 < 1.0e-5 * e.dot(e) * f.dot(f) { continue }
+                let n = c.mul((if c.dot(a0) < 0.0 { -1.0 } else { 1.0 }) / l2.sqrt())
                 let d = b0.sub(a0).dot(n)
-                if d <= se || !a.leads(i, n) || !b.leads(j, back.turn.rot(n.mul(-1.0))) { continue }
-                if d > reach { return }
+                if d <= se { continue }
+                if d > reach {
+                    m.apart = d
+                    return
+                }
                 se = d
                 ea = i
                 eb = j
@@ -441,15 +500,32 @@ pub fn Meeting.hulls(mut m: Meeting, a: Hull, b: Hull, p: Pose, reach: f32, bare
     }
     if !on_b {
         m.side_to_side(a, ia, b, p, reach, 0)
+        if m.n == 0 && !slip { m.corner(a, ia, b, p) }
         return
     }
     m.side_to_side(b, ib, a, back, reach, 1)
+    if m.n == 0 && !slip { m.corner(b, ib, a, back) }
     m.out = p.turn.rot(m.out.mul(-1.0))
     for k in 0..m.n.to_u64() {
         let (c, e) = (m.on_a[k], m.on_b[k])
         m.on_a[k] = p.at.add(p.turn.rot(e))
         m.on_b[k] = p.at.add(p.turn.rot(c))
     }
+}
+/// The corner of b that is deepest behind side s of a, for when none of the side that looks at it lies over that side.
+priv fn Meeting.corner(mut m: Meeting, a: Hull, s: u64, b: Hull, p: Pose) {
+    let (o, least, at, k) = (a.sides[s].out, 1.0e9f32, v3(0.0, 0.0, 0.0), 0u32)
+    for i in 0..b.n.to_u64() {
+        let q = p.at.add(p.turn.rot(b.points[i]))
+        if o.dot(q) < least {
+            least = o.dot(q)
+            at = q
+            k = i.to_u32()
+        }
+    }
+    let d = least - a.sides[s].off
+    m.out = o
+    m.add(at.sub(o.mul(d)), at, d, 0x4000_0000 | k)
 }
 /// Whether a push along n off this triangle is straight off it, or off an edge that stands out.
 priv fn Hull.may_push(a: Hull, n: V3, bare: u8) -> bool {
@@ -524,7 +600,10 @@ pub fn Meeting.round_on(mut m: Meeting, a: Hull, core: Core, mid: V3, reach: f32
     if slip && a.sides[0].out.dot(mid) < a.sides[0].off { return }
     let c = Core { n: a.n.to_u64(), p: a.points, r: 0.0 }
     let d = c.near(core)
-    if d.far - core.r > reach { return }
+    if d.far - core.r > reach {
+        m.apart = d.far - core.r
+        return
+    }
     let deep = d.far < 1.0e-4
     let n = if deep { v3(0.0, 0.0, 0.0) } else { d.b.sub(d.a).mul(1.0 / d.far) }
     // the side it lies on, if it does

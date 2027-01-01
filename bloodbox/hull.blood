@@ -11,9 +11,8 @@ pub struct Hull { pub n: u32, pub points: [V3; 32], pub sides: [Side; 60], pub s
 const NO_SIDE: Side = Side { out: V3 { x: 0.0, y: 0.0, z: 0.0 }, off: 0.0, from: 0, count: 0 }
 fn Hull.empty() -> Hull { Hull { n: 0, points: [v3(0.0, 0.0, 0.0); 32], sides: [NO_SIDE; 60], side_count: 0, ring: [0; 180], edges: [[0; 4]; 90], edge_count: 0, mid: v3(0.0, 0.0, 0.0), half: v3(0.0, 0.0, 0.0), volume: 0.0, turns: [0.0; 6] } }
 
-/// The tightest shape round these points, or .None if they lie in a plane or it would need more than 32 corners.
+/// The tightest shape round these points, or .None if they lie in a plane or it would need more than 32 corners. Of more than 64 points the 64 that reach farthest are taken.
 pub fn Hull.round(all: [V3]) -> Option<Hull> {
-    let h = Hull.empty()
     let (low, high) = (v3(1.0e9, 1.0e9, 1.0e9), v3(-1.0e9, -1.0e9, -1.0e9))
     for p in all {
         low = least_of(low, p)
@@ -23,89 +22,140 @@ pub fn Hull.round(all: [V3]) -> Option<Hull> {
     // each point once
     let pts: Vec<V3> = []
     for p in all { for q in pts { if q.sub(p).size() < near * 4.0 { break } } else { pts.push(p) } }
+    if pts.len() > 64 {
+        let some: Vec<V3> = []
+        for i in 0u64..64 {
+            let y = 1.0 - (2.0 * i.to_f32() + 1.0) / 64.0
+            let (s, c) = std.f32.sin_cos(2.399_963 * i.to_f32())
+            let r = std.f32.sqrt(1.0 - y * y)
+            let way = v3(c * r, y, s * r)
+            let best = pts[0]
+            for p in pts { if p.dot(way) > best.dot(way) { best = p } }
+            for q in some { if q.sub(best).size() == 0.0 { break } } else { some.push(best) }
+        }
+        pts = move some
+    }
+    if pts.len() < 4 { return .None }
+    // what counts as flat is a matter of taste, but the shape must close: each edge between two sides
+    for k in [1.0f32, 0.1, 10.0, 0.01, 50.0] { if closed(pts, near * k) is .Some(h) {
+        h.weigh()
+        return .Some(h)
+    } }
+    .None
+}
+fn closed(pts: [V3], near: f32) -> Option<Hull> {
+    let h = Hull.empty()
     let n = pts.len()
-    if n < 4 { return .None }
-    let number: Vec<u32> = Vec.filled(n, NONE)
-    let ring_at: u32 = 0
+    // every plane through three points with all others behind it, and which points lie in it
+    let planes: Vec<(u32, u64, V3, f32)> = []
     for i in 0..n { for j in i + 1..n { for k in j + 1..n {
-        let c = pts[j].sub(pts[i]).cross(pts[k].sub(pts[i]))
-        let l = c.size()
-        if l < near * near { continue }
-        let o = c.mul(1.0 / l)
-        let off = o.dot(pts[i])
-        let (above, below) = (false, false)
-        for p in pts {
-            let d = o.dot(p) - off
-            if d > near { above = true }
-            if d < 0.0 - near { below = true }
-            if above && below { break }
-        }
-        if above == below { continue }
-        if above {
-            o = o.mul(-1.0)
-            off = 0.0 - off
-        }
-        for s in 0..h.side_count.to_u64() { if h.sides[s].out.dot(o) > 0.999_9 && (h.sides[s].off - off).abs() < near * 2.0 { break } } else {
-            // all that lie in this plane, but for those inside or along a straight edge, round its middle
-            let flat: Vec<u64> = []
-            for q in 0..n { if (o.dot(pts[q]) - off).abs() <= near { flat.push(q) } }
-            let u = square_of(o)
-            let v = o.cross(u)
-            let order: Vec<u64> = []
-            // round it like a string: from the one farthest along u, always the one farthest to the right
-            let start = flat[0]
-            for q in flat { if pts[q].dot(u) > pts[start].dot(u) + near || ((pts[q].dot(u) - pts[start].dot(u)).abs() <= near && pts[q].dot(v) < pts[start].dot(v)) { start = q } }
-            let now = start
-            for _ in 0..flat.len() {
-                order.push(now)
-                let next = now
-                for q in flat {
-                    if q == now { continue }
-                    if next == now {
-                        next = q
-                        continue
-                    }
-                    let (a, b) = (pts[next].sub(pts[now]), pts[q].sub(pts[now]))
-                    let turn = a.cross(b).dot(o)
-                    let tiny = near * (a.size() + b.size())
-                    if turn < 0.0 - tiny || (turn.abs() <= tiny && b.size() > a.size()) { next = q }
-                }
-                now = next
-                if now == start { break }
+        for p in planes { if p.1 & (1u64 << i) != 0 && p.1 & (1u64 << j) != 0 && p.1 & (1u64 << k) != 0 { break } } else {
+            let c = pts[j].sub(pts[i]).cross(pts[k].sub(pts[i]))
+            let l = c.size()
+            if l < near * near { continue }
+            let o = c.mul(1.0 / l)
+            let off = o.dot(pts[i])
+            let (above, below, mask) = (false, false, 0u64)
+            for q in 0..n {
+                let d = o.dot(pts[q]) - off
+                if d > near { above = true } else if d < 0.0 - near { below = true } else { mask = mask | (1u64 << q) }
+                if above && below { break }
             }
-            if h.side_count >= 60 || ring_at.to_u64() + order.len() > 180 { return .None }
-            h.sides[h.side_count.to_u64()] = Side { out: o, off, from: ring_at, count: order.len().to_u32() }
-            h.side_count += 1
-            for q in order {
-                if number[q] == NONE {
-                    if h.n >= 32 { return .None }
-                    number[q] = h.n
-                    h.points[h.n.to_u64()] = pts[q]
-                    h.n += 1
-                }
-                h.ring[ring_at.to_u64()] = number[q].to_u8()
-                ring_at += 1
-            }
+            if above == below { continue }
+            if above { planes.push((mask.popcount().to_u32(), mask, o.mul(-1.0), 0.0 - off)) } else { planes.push((mask.popcount().to_u32(), mask, o, off)) }
         }
     } } }
+    let number: Vec<u32> = Vec.filled(n, NONE)
+    let taken: Vec<u64> = []
+    let ring_at: u32 = 0
+    // the largest first; two sides share no more than an edge
+    for size in 0..n {
+        for p in planes {
+            if p.0.to_u64() != n - size { continue }
+            for t in taken { if spreads(pts, t & p.1, near) { break } } else {
+                taken.push(p.1)
+                let (o, off) = (p.2, p.3)
+                let flat: Vec<u64> = []
+                for q in 0..n { if p.1 & (1u64 << q) != 0 { flat.push(q) } }
+                let order = string_round(pts, flat, o, near)
+                if order.len() < 3 || h.side_count >= 60 || ring_at.to_u64() + order.len() > 180 { return .None }
+                h.sides[h.side_count.to_u64()] = Side { out: o, off, from: ring_at, count: order.len().to_u32() }
+                h.side_count += 1
+                for q in order {
+                    if number[q] == NONE {
+                        if h.n >= 32 { return .None }
+                        number[q] = h.n
+                        h.points[h.n.to_u64()] = pts[q]
+                        h.n += 1
+                    }
+                    h.ring[ring_at.to_u64()] = number[q].to_u8()
+                    ring_at += 1
+                }
+            }
+        }
+    }
     if h.side_count < 4 { return .None }
     // each edge runs one way round one side and the other way round its neighbour
     for s in 0..h.side_count.to_u64() {
         let (from, count) = (h.sides[s].from.to_u64(), h.sides[s].count.to_u64())
         for i in 0..count {
             let (a, b) = (h.ring[from + i], h.ring[from + (i + 1) % count])
-            if a > b { continue }
+            let found: u64 = 0
             for t in 0..h.side_count.to_u64() {
                 let (g, m) = (h.sides[t].from.to_u64(), h.sides[t].count.to_u64())
-                for j in 0..m { if h.ring[g + j] == b && h.ring[g + (j + 1) % m] == a && h.edge_count < 90 {
-                    h.edges[h.edge_count.to_u64()] = [a, b, s.to_u8(), t.to_u8()]
-                    h.edge_count += 1
+                for j in 0..m { if h.ring[g + j] == b && h.ring[g + (j + 1) % m] == a {
+                    found += 1
+                    if a < b {
+                        if h.edge_count >= 90 { return .None }
+                        h.edges[h.edge_count.to_u64()] = [a, b, s.to_u8(), t.to_u8()]
+                        h.edge_count += 1
+                    }
                 } }
             }
+            if found != 1 { return .None }
         }
     }
-    h.weigh()
+    if h.n + h.side_count != h.edge_count + 2 { return .None }
     .Some(h)
+}
+/// Whether these points do not all lie along one line.
+fn spreads(pts: [V3], mask: u64, near: f32) -> bool {
+    if mask.popcount() < 3 { return false }
+    let a = pts[mask.trailing_zeros()]
+    let (b, far) = (a, 0.0f32)
+    for i in 0..pts.len() { if mask & (1u64 << i) != 0 && pts[i].sub(a).size() > far {
+        b = pts[i]
+        far = b.sub(a).size()
+    } }
+    for i in 0..pts.len() { if mask & (1u64 << i) != 0 && pts[i].sub(a).cross(b.sub(a)).size() > near * 4.0 * far { return true } }
+    false
+}
+/// The corners of what lies in one plane, in turn to the left as seen from o: from the one farthest along, always on to the one farthest to the right.
+fn string_round(pts: [V3], flat: Vec<u64>, o: V3, near: f32) -> Vec<u64> {
+    let u = square_of(o)
+    let v = o.cross(u)
+    let order: Vec<u64> = []
+    let start = flat[0]
+    for q in flat { if pts[q].dot(u) > pts[start].dot(u) + near || ((pts[q].dot(u) - pts[start].dot(u)).abs() <= near && pts[q].dot(v) < pts[start].dot(v)) { start = q } }
+    let now = start
+    for _ in 0..flat.len() {
+        order.push(now)
+        let next = now
+        for q in flat {
+            if q == now { continue }
+            if next == now {
+                next = q
+                continue
+            }
+            let (a, b) = (pts[next].sub(pts[now]), pts[q].sub(pts[now]))
+            let turn = a.cross(b).dot(o)
+            let tiny = near * (a.size() + b.size())
+            if turn < 0.0 - tiny || (turn.abs() <= tiny && b.size() > a.size()) { next = q }
+        }
+        now = next
+        if now == start { break }
+    }
+    order
 }
 /// How much room it takes, where its middle is and how it takes to turning, from the pyramids between its middle and its sides.
 fn Hull.weigh(mut h: Hull) {
@@ -302,6 +352,11 @@ pub fn Core.near(a: Core, b: Core) -> Near {
             k += 1
         }
         n = k
+        if n == 3 {
+            // straight off the triangle: where it is thin that is far surer than the sum of its corners
+            let o = w[1].sub(w[0]).cross(w[2].sub(w[0]))
+            v = o.mul(w[0].add(w[1]).add(w[2]).dot(o) / (3.0 * o.dot(o)))
+        }
         if n == 4 {
             v = v3(0.0, 0.0, 0.0)
             break

@@ -67,7 +67,7 @@ pub struct Mass { pub at: V3, pub mid: V3, pub askew: bool, pub aslant: [f32; 6]
 /// One shape of a body. low, high: a box a little larger than it, that it may move about in before the tree must know.
 pub struct Part { pub sense: bool, pub tells: bool, pub belt: V3, pub roll: f32, pub body: u32, pub form: Form, pub shape: u32, pub weight: f32, pub at: V3, pub turn: Turn, pub half: V3, pub grip: f32, pub spring: f32, pub kin: u32, pub layer: u32, pub meets: u32, pub low: V3, pub high: V3, pub next: u32, pub leaf: u32, pub alive: bool }
 /// Two shapes near each other. on_a, on_b: up to four places, on each one's own body. out: from a to b, in a's space. slot: where it is among the active ones, NONE while it rests.
-pub struct Touch { pub sense: bool, pub tells: bool, pub extra: bool, pub sa: u32, pub sb: u32, pub tri: u32, pub a: u32, pub b: u32, pub n: u32, pub out: V3, pub on_a: [V3; 4], pub on_b: [V3; 4], pub id: [u32; 4], pub grip: f32, pub spring: f32, pub was_at: V3, pub was_turn: Turn, pub kept: bool, pub slot: u32, pub met: bool, pub news: u32 }
+pub struct Touch { pub sense: bool, pub tells: bool, pub extra: bool, pub sa: u32, pub sb: u32, pub tri: u32, pub a: u32, pub b: u32, pub n: u32, pub out: V3, pub on_a: [V3; 4], pub on_b: [V3; 4], pub id: [u32; 4], pub grip: f32, pub spring: f32, pub was_at: V3, pub was_turn: Turn, pub kept: bool, pub slot: u32, pub met: bool, pub news: u32, pub apart: f32 }
 /// Something struck something harder than `World.loud`.
 @derive(Copy)
 pub struct Blow { pub a: u32, pub b: u32, pub at: V3, pub speed: f32 }
@@ -474,7 +474,7 @@ pub fn World.begin(mut w: World, ka: u32, kb: u32, tri: u32) {
     }
     let (i, j) = (sa.to_u64(), sb.to_u64())
     let zero = v3(0.0, 0.0, 0.0)
-    let t = Touch { sense: w.parts[i].sense || w.parts[j].sense, tells: w.parts[i].tells || w.parts[j].tells || w.parts[i].sense || w.parts[j].sense, extra: w.parts[i].roll > 0.0 || w.parts[j].roll > 0.0 || w.parts[i].belt.size() + w.parts[j].belt.size() > 0.0, sa, sb, tri, a: w.parts[i].body, b: w.parts[j].body, n: 0, out: zero, on_a: [zero; 4], on_b: [zero; 4], id: [0; 4], grip: (w.parts[i].grip * w.parts[j].grip).sqrt(), spring: std.f32.max(w.parts[i].spring, w.parts[j].spring), was_at: zero, was_turn: NO_TURN, kept: false, slot: w.active.len().to_u32(), met: false, news: 0 }
+    let t = Touch { sense: w.parts[i].sense || w.parts[j].sense, tells: w.parts[i].tells || w.parts[j].tells || w.parts[i].sense || w.parts[j].sense, extra: w.parts[i].roll > 0.0 || w.parts[j].roll > 0.0 || w.parts[i].belt.size() + w.parts[j].belt.size() > 0.0, sa, sb, tri, a: w.parts[i].body, b: w.parts[j].body, n: 0, out: zero, on_a: [zero; 4], on_b: [zero; 4], id: [0; 4], grip: (w.parts[i].grip * w.parts[j].grip).sqrt(), spring: std.f32.max(w.parts[i].spring, w.parts[j].spring), was_at: zero, was_turn: NO_TURN, kept: false, slot: w.active.len().to_u32(), met: false, news: 0, apart: 0.0 }
     let n = w.free_touch.pop() ?? w.touches.len().to_u32()
     if n.to_u64() == w.touches.len() {
         w.touches.push(t)
@@ -533,10 +533,13 @@ fn Touch.feel(mut t: Touch, me: u32, w: World, heard: Heard, dt: f32) {
         let gone = at.sub(t.was_at)
         let q = t.was_turn.back().after(turn)
         let arc = 2.0 * std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z) * std.f32.max(if w.mass[a].light > 0.0 { w.mass[a].reach } else { 0.0 }, w.mass[b].reach)
-        if gone.size() + arc < may { return }
+        let moved = gone.size() + arc
+        if moved < may { return }
+        // they cannot have come near enough
+        if t.n == 0 && t.apart - moved > std.f32.max(NEAR, w.flux[b].speed().sub(w.flux[a].speed()).size() * dt) { return }
     }
     let fast = w.flux[b].speed().sub(w.flux[a].speed()).size() * dt
-    let f = Meeting { n: 0, out: v3(0.0, 1.0, 0.0), on_a: [v3(0.0, 0.0, 0.0); 8], on_b: [v3(0.0, 0.0, 0.0); 8], id: [0; 8], gap: [0.0; 8] }
+    let f = Meeting { n: 0, apart: 0.0, out: v3(0.0, 1.0, 0.0), on_a: [v3(0.0, 0.0, 0.0); 8], on_b: [v3(0.0, 0.0, 0.0); 8], id: [0; 8], gap: [0.0; 8] }
     let p = Pose { turn, at }
     let (pa, pb) = (Pose { turn: w.parts[sa].turn, at: w.parts[sa].at }, p.after(Pose { turn: w.parts[sb].turn, at: w.parts[sb].at }))
     let reach = std.f32.max(NEAR, fast)
@@ -567,6 +570,7 @@ fn Touch.feel(mut t: Touch, me: u32, w: World, heard: Heard, dt: f32) {
         for j in 0..before.to_u64() { if ids[j] == f.id[i] { had = push[j] } }
         e[0].set(i, had)
     }
+    t.apart = f.apart
     t.was_at = at
     t.was_turn = turn
     t.kept = true
