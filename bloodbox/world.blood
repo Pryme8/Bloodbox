@@ -534,7 +534,8 @@ fn Touch.feel(mut t: Touch, me: u32, w: World, heard: Heard, dt: f32) {
         let q = t.was_turn.back().after(turn)
         let arc = 2.0 * std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z) * std.f32.max(if w.mass[a].light > 0.0 { w.mass[a].reach } else { 0.0 }, w.mass[b].reach)
         let moved = gone.size() + arc
-        if moved < may { return }
+        // while they touch, small turns only change how deep each place is, and that is worked out anyway
+        if t.n > 0 { if gone.size() < may && arc < may * 2.0 { return } } else if moved < may { return }
         // they cannot have come near enough
         if t.n == 0 && t.apart - moved > std.f32.max(NEAR, w.flux[b].speed().sub(w.flux[a].speed()).size() * dt) { return }
     }
