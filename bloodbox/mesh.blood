@@ -1,0 +1,95 @@
+/// Ground and walls made of triangles. They stay where they are, and are felt from the side on which their corners run to the left.
+namespace bloodbox
+
+/// bare: for each triangle a bit for each of its edges that stands out, so that one can knock against it. The others lie in a floor or in a hollow, and nothing that slides over them should feel them.
+pub struct Mesh { pub points: Vec<V3>, pub tris: Vec<[u32; 3]>, priv bare: Vec<u8>, priv tree: Hedge, pub low: V3, pub high: V3 }
+
+pub fn Mesh.new(move points: Vec<V3>, move tris: Vec<[u32; 3]>) -> Mesh {
+    let m = Mesh { points, tris: [], bare: [], tree: Hedge.new(), low: v3(1.0e9, 1.0e9, 1.0e9), high: v3(-1.0e9, -1.0e9, -1.0e9) }
+    for t in tris { if m.points[t[1].to_u64()].sub(m.points[t[0].to_u64()]).cross(m.points[t[2].to_u64()].sub(m.points[t[0].to_u64()])).size() > 1.0e-9 { m.tris.push(t) } }
+    // edges by their two ends; the same edge comes twice, once for each side
+    let edges: Vec<(u64, u32)> = Vec.with_capacity<(u64, u32)>(m.tris.len() * 3)
+    for i in 0..m.tris.len() {
+        let t = m.tris[i]
+        let (low, high) = (v3(1.0e9, 1.0e9, 1.0e9), v3(-1.0e9, -1.0e9, -1.0e9))
+        for k in 0u64..3 {
+            let p = m.points[t[k].to_u64()]
+            low = least_of(low, p)
+            high = most_of(high, p)
+            edges.push((pair_key(t[k], t[(k + 1) % 3]), (i * 3 + k).to_u32()))
+        }
+        m.low = least_of(m.low, low)
+        m.high = most_of(m.high, high)
+        m.tree.add(i.to_u32(), low, high)
+        m.bare.push(7)
+    }
+    m.tree.ready()
+    edges.sort()
+    for i in 1..edges.len() {
+        if edges[i].0 != edges[i - 1].0 { continue }
+        let (a, b) = (edges[i - 1].1.to_u64(), edges[i].1.to_u64())
+        let far = m.points[m.tris[b / 3][(b % 3 + 2) % 3].to_u64()]
+        let p = m.points[m.tris[a / 3][0].to_u64()]
+        let d = far.sub(p)
+        // below the other's plane by more than a hair: it stands out
+        if m.out(a / 3).dot(d) < -0.01 * d.size() { continue }
+        m.bare[a / 3] = m.bare[a / 3] & (7 ^ (1u8 << (a % 3).to_u8()))
+        m.bare[b / 3] = m.bare[b / 3] & (7 ^ (1u8 << (b % 3).to_u8()))
+    }
+    m
+}
+/// Hills: heights `wide` to a row, rows along x, the first at x, z, `step` metres apart.
+pub fn Mesh.hills(x: f32, z: f32, step: f32, wide: u64, heights: [f32]) -> Mesh requires wide > 1 && heights.len() % wide == 0 && heights.len() > wide {
+    let (pts, tris): (Vec<V3>, Vec<[u32; 3]>) = ([], [])
+    let deep = heights.len() / wide
+    for j in 0..deep { for i in 0..wide { pts.push(v3(x + i.to_f32() * step, heights[j * wide + i], z + j.to_f32() * step)) } }
+    for j in 0..deep - 1 { for i in 0..wide - 1 {
+        let a = (j * wide + i).to_u32()
+        let (b, c, d) = (a + 1, a + wide.to_u32(), a + wide.to_u32() + 1)
+        tris.push([a, c, b])
+        tris.push([b, c, d])
+    } }
+    Mesh.new(move pts, move tris)
+}
+pub fn Mesh.out(m: Mesh, t: u64) -> V3 {
+    let k = m.tris[t]
+    let a = m.points[k[0].to_u64()]
+    m.points[k[1].to_u64()].sub(a).cross(m.points[k[2].to_u64()].sub(a)).unit()
+}
+pub fn Mesh.slip(m: Mesh, t: u64) -> Hull { Hull.slip(m.points[m.tris[t][0].to_u64()], m.points[m.tris[t][1].to_u64()], m.points[m.tris[t][2].to_u64()]) }
+pub fn Mesh.bare_of(m: Mesh, t: u64) -> u8 { m.bare[t] }
+pub fn Mesh.find(m: Mesh, low: V3, high: V3, mut out: Vec<u32>) { m.tree.find(low, high, mut out) }
+/// Where a line goes into it, from the front of a triangle.
+pub fn Mesh.meets(m: Mesh, from: V3, way: V3, far: f32) -> Option<(f32, V3)> {
+    let near: Vec<u32> = []
+    m.tree.along(from, way, far, mut near)
+    let (best, out, hit) = (far, way, false)
+    for t in near {
+        let k = m.tris[t.to_u64()]
+        let a = m.points[k[0].to_u64()]
+        let (e, f) = (m.points[k[1].to_u64()].sub(a), m.points[k[2].to_u64()].sub(a))
+        let n = e.cross(f)
+        let d = 0.0 - way.dot(n)
+        if d <= 0.0 { continue }
+        let o = from.sub(a)
+        let s = o.dot(n) / d
+        if s < 0.0 || s >= best { continue }
+        let q = o.cross(way)
+        let (u, v) = (0.0 - f.dot(q) / d, e.dot(q) / d)
+        if u < 0.0 || v < 0.0 || u + v > 1.0 { continue }
+        best = s
+        out = n
+        hit = true
+    }
+    if hit { .Some((best, out.unit())) } else { .None }
+}
+/// A box that holds another one which is turned.
+pub fn box_round(p: Pose, low: V3, high: V3) -> (V3, V3) {
+    let (c, h) = (low.add(high).mul(0.5), high.sub(low).mul(0.5))
+    let (x, y, z) = (p.turn.rot(v3(h.x, 0.0, 0.0)), p.turn.rot(v3(0.0, h.y, 0.0)), p.turn.rot(v3(0.0, 0.0, h.z)))
+    let e = v3(x.x.abs() + y.x.abs() + z.x.abs(), x.y.abs() + y.y.abs() + z.y.abs(), x.z.abs() + y.z.abs() + z.z.abs())
+    let m = p.at.add(p.turn.rot(c))
+    (m.sub(e), m.add(e))
+}
+@inline
+pub fn Pose.undo(p: Pose) -> Pose { Pose { turn: p.turn.back(), at: p.turn.back().rot(p.at.mul(-1.0)) } }

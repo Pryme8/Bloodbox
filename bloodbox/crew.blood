@@ -3,7 +3,7 @@
 namespace bloodbox
 
 /// What one worker has to itself. runs: for each colour, which of its presses, from and to.
-pub struct Crew { priv found: Vec<u32>, priv pairs: Vec<[u32; 2]>, priv presses: Vec<Press>, priv runs: Vec<[u32; 2]>, priv joints: Vec<Tether>, priv reins: Vec<[u32; 2]> }
+pub struct Crew { priv found: Vec<u32>, priv pairs: Vec<[u32; 3]>, priv presses: Vec<Press>, priv runs: Vec<[u32; 2]>, priv joints: Vec<Tether>, priv reins: Vec<[u32; 2]> }
 /// Numbers that any worker may add to.
 pub struct Heard { priv n: std.sync.Atomic<u64>, priv v: Vec<std.sync.Atomic<u32>> }
 pub fn Heard.new() -> Heard { Heard { n: std.sync.Atomic.new(0u64), v: [] } }
@@ -129,7 +129,7 @@ pub fn World.step_on(mut w: World, dt: f32, workers: u64) needs { std.tasks.Task
 /// Pairs that were found become contacts.
 fn World.introduce(mut w: World, mut crews: Vec<Crew>) {
     for c in 0..crews.len() {
-        for p in crews[c].pairs { if w.pairs.put((p[0].to_u64() << 32) | p[1].to_u64()) { w.begin(p[0], p[1]) } }
+        for p in crews[c].pairs { if w.pairs.put(if p[2] == NONE { (p[0].to_u64() << 32) | p[1].to_u64() } else { slip_key(p[0], p[1], p[2]) }) { w.begin(p[0], p[1], p[2]) } }
         crews[c].pairs.clear()
     }
     w.stirred.clear()

@@ -7,12 +7,13 @@
 ///   w.step(dt); w.place(crate)
 namespace bloodbox
 
-/// Box: half its size along each way. Ball: half.x is its radius. Rod: along its y, half.y to the middle of either round end, half.x its radius.
+/// Box: half its size along each way. Ball: half.x is its radius. Rod: along its y, half.y to the middle of either round end, half.x its radius. Hull: one of World.hull. Mesh: one of World.mesh, which
+/// stays where it is.
 @derive(Copy, Eq)
-pub enum Form { Box, Ball, Rod }
-/// What a body is made from. weight: kilograms; 0 stays put unless moved by hand. grip: how hard it is to slide. spring: how much of a blow comes back. kin: things of the same kin, if not 0, do not feel
+pub enum Form { Box, Ball, Rod, Hull, Mesh }
+/// What a body is made from. shape: which hull or mesh, for .Hull and .Mesh. weight: kilograms; 0 stays put unless moved by hand. grip: how hard it is to slide. spring: how much of a blow comes back. kin: things of the same kin, if not 0, do not feel
 /// each other. layer, meets: two things meet if each one's layer is among what the other meets.
-pub struct Solid { pub at: V3, pub turn: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, pub form: Form, pub half: V3, pub weight: f32, pub grip: f32 = 0.6, pub spring: f32 = 0.0, pub kin: u32 = 0, pub layer: u32 = 1, pub meets: u32 = 0xffff_ffff, pub fall: f32 = 1.0, pub drag: f32 = 0.0, pub spin_drag: f32 = 0.05 }
+pub struct Solid { pub at: V3, pub turn: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, pub form: Form, pub half: V3, pub weight: f32, pub grip: f32 = 0.6, pub spring: f32 = 0.0, pub kin: u32 = 0, pub layer: u32 = 1, pub meets: u32 = 0xffff_ffff, pub shape: u32 = NONE, pub fall: f32 = 1.0, pub drag: f32 = 0.0, pub spin_drag: f32 = 0.05 }
 pub fn Solid.fixed(at: V3, form: Form, half: V3) -> Solid { Solid { at, form, half, weight: 0.0 } }
 pub fn Solid.loose(at: V3, form: Form, half: V3, weight: f32) -> Solid { Solid { at, form, half, weight } }
 
@@ -60,11 +61,12 @@ pub fn Echo.get(e: Echo, k: u64) -> f32 { std.f32.from_bits(e.v[k].load(std.sync
 @inline(always)
 pub fn Echo.set(e: Echo, k: u64, x: f32) { e.v[k].store(x.to_bits(), std.sync.Ordering.Relaxed) }
 
-pub struct Mass { pub at: V3, pub turn: Turn, pub light: f32, pub ease: V3, pub bulk: [f32; 6], pub fall: f32, pub drag: f32, pub spin_drag: f32, pub reach: f32, pub quiet: f32, pub nap: u32, pub first: u32, pub alive: bool, pub hand: bool, pub joined: bool, pub knots: u32 }
+/// at: the middle of its weight; mid: where that is, seen from the place the body was added at.
+pub struct Mass { pub at: V3, pub mid: V3, pub askew: bool, pub aslant: [f32; 6], pub turn: Turn, pub light: f32, pub ease: V3, pub bulk: [f32; 6], pub fall: f32, pub drag: f32, pub spin_drag: f32, pub reach: f32, pub quiet: f32, pub nap: u32, pub first: u32, pub alive: bool, pub hand: bool, pub joined: bool, pub knots: u32 }
 /// One shape of a body. low, high: a box a little larger than it, that it may move about in before the tree must know.
-pub struct Part { pub body: u32, pub form: Form, pub at: V3, pub turn: Turn, pub half: V3, pub grip: f32, pub spring: f32, pub kin: u32, pub layer: u32, pub meets: u32, pub low: V3, pub high: V3, pub next: u32, pub leaf: u32, pub alive: bool }
+pub struct Part { pub body: u32, pub form: Form, pub shape: u32, pub weight: f32, pub at: V3, pub turn: Turn, pub half: V3, pub grip: f32, pub spring: f32, pub kin: u32, pub layer: u32, pub meets: u32, pub low: V3, pub high: V3, pub next: u32, pub leaf: u32, pub alive: bool }
 /// Two shapes near each other. on_a, on_b: up to four places, on each one's own body. out: from a to b, in a's space. slot: where it is among the active ones, NONE while it rests.
-pub struct Touch { pub sa: u32, pub sb: u32, pub a: u32, pub b: u32, pub n: u32, pub out: V3, pub on_a: [V3; 4], pub on_b: [V3; 4], pub id: [u32; 4], pub grip: f32, pub spring: f32, pub was_at: V3, pub was_turn: Turn, pub kept: bool, pub slot: u32, pub met: bool, pub news: u32 }
+pub struct Touch { pub sa: u32, pub sb: u32, pub tri: u32, pub a: u32, pub b: u32, pub n: u32, pub out: V3, pub on_a: [V3; 4], pub on_b: [V3; 4], pub id: [u32; 4], pub grip: f32, pub spring: f32, pub was_at: V3, pub was_turn: Turn, pub kept: bool, pub slot: u32, pub met: bool, pub news: u32 }
 /// Something struck something harder than `World.loud`.
 @derive(Copy)
 pub struct Blow { pub a: u32, pub b: u32, pub at: V3, pub speed: f32 }
@@ -74,7 +76,7 @@ pub struct World {
     pub pull: V3, pub steps: u32, pub loud: f32, pub blows: Vec<Blow>, pub mass: Vec<Mass>, pub flux: Vec<Flux>, pub parts: Vec<Part>, pub touches: Vec<Touch>, pub awake: Vec<u32>, pub active: Vec<u32>
     pub joints: Vec<Tether>, pub groups: Vec<Nap>, pub count: u32, pub sleeps: bool, pub clock: [u64; 8]
     priv free_body: Vec<u32>, priv free_part: Vec<u32>, priv free_touch: Vec<u32>, priv free_nap: Vec<u32>, priv pairs: PairSet, priv bound: PairSet, priv still: Hedge, priv moving: Hedge, priv stirred: Vec<u32>
-    priv colours: Vec<Vec<u32>>, priv used: Vec<u32>, priv crews: Vec<Crew>, priv heard: Heard, pub ties: bool, pub strains: Vec<Strain>, priv knots: Vec<Vec<u32>>, pub tears: bool, pub echoes: Vec<Echo>, priv roots: Vec<u32>, pub springs: Vec<(u32, u32, f32)>
+    priv colours: Vec<Vec<u32>>, priv used: Vec<u32>, priv crews: Vec<Crew>, priv heard: Heard, pub ties: bool, pub strains: Vec<Strain>, priv knots: Vec<Vec<u32>>, pub tears: bool, pub echoes: Vec<Echo>, pub hulls: Vec<Hull>, pub meshes: Vec<Mesh>, priv roots: Vec<u32>, pub springs: Vec<(u32, u32, f32)>
 }
 /// A group at rest: what wakes together.
 pub struct Nap { pub bodies: Vec<u32>, pub touches: Vec<u32> }
@@ -89,11 +91,11 @@ pub fn World.new() -> World {
     let w = World {
         pull: v3(0.0, -9.81, 0.0), steps: 4, loud: 1.0, blows: [], mass: [], flux: [], parts: [], touches: [], awake: [], active: [], joints: [], groups: [], count: 0, sleeps: true, clock: [0; 8]
         free_body: [], free_part: [], free_touch: [], free_nap: [], pairs: PairSet.new(), bound: PairSet.new(), still: Hedge.new(), moving: Hedge.new(), stirred: []
-        colours: [], used: [], crews: [], heard: Heard.new(), ties: false, strains: [], knots: [], tears: true, echoes: [], roots: [], springs: []
+        colours: [], used: [], crews: [], heard: Heard.new(), ties: false, strains: [], knots: [], tears: true, echoes: [], hulls: [], meshes: [], roots: [], springs: []
     }
     for _ in 0..COLOURS { w.colours.push([]) }
     // number 0 is the world itself: it holds joints, and fills the places of eight that are left over
-    w.mass.push(Mass { at: v3(0.0, 0.0, 0.0), turn: NO_TURN, light: 0.0, ease: v3(0.0, 0.0, 0.0), bulk: [0.0; 6], fall: 0.0, drag: 0.0, spin_drag: 0.0, reach: 0.0, quiet: 0.0, nap: NONE, first: NONE, alive: true, hand: false, joined: false, knots: 0 })
+    w.mass.push(Mass { at: v3(0.0, 0.0, 0.0), mid: v3(0.0, 0.0, 0.0), askew: false, aslant: [0.0; 6], turn: NO_TURN, light: 0.0, ease: v3(0.0, 0.0, 0.0), bulk: [0.0; 6], fall: 0.0, drag: 0.0, spin_drag: 0.0, reach: 0.0, quiet: 0.0, nap: NONE, first: NONE, alive: true, hand: false, joined: false, knots: 0 })
     w.flux.push(Flux.new())
     w
 }
@@ -105,6 +107,7 @@ fn volume(form: Form, h: V3) -> f32 {
         .Box => 8.0 * h.x * h.y * h.z
         .Ball => 4.18879 * h.x * h.x * h.x
         .Rod => std.f32.PI * h.x * h.x * (2.0 * h.y + 1.333_333 * h.x)
+        _ => 0.0
     }
 }
 /// What turns against it, for a weight of 1, about each of its own ways.
@@ -120,13 +123,14 @@ fn inertia(form: Form, h: V3) -> V3 {
             let side = tube * (l * l / 12.0 + r * r * 0.25) + ends * (0.4 * r * r + 0.25 * l * l + 0.375 * l * r)
             v3(side, up, side)
         }
+        _ => v3(1.0, 1.0, 1.0)
     }
 }
 /// Adds a body of one shape and returns its number.
 pub fn World.add(mut w: World, s: Solid) -> u32 {
     let light = if s.weight > 0.0 { 1.0 / s.weight } else { 0.0 }
     let i = inertia(s.form, s.half)
-    let m = Mass { at: s.at, turn: s.turn, light, ease: if light > 0.0 { v3(light / i.x, light / i.y, light / i.z) } else { v3(0.0, 0.0, 0.0) }, bulk: [0.0; 6], fall: s.fall, drag: s.drag, spin_drag: s.spin_drag, reach: 0.0, quiet: 0.0, nap: NONE, first: NONE, alive: true, hand: false, joined: false, knots: 0 }
+    let m = Mass { at: s.at, mid: v3(0.0, 0.0, 0.0), askew: false, aslant: [0.0; 6], turn: s.turn, light, ease: if light > 0.0 { v3(light / i.x, light / i.y, light / i.z) } else { v3(0.0, 0.0, 0.0) }, bulk: [0.0; 6], fall: s.fall, drag: s.drag, spin_drag: s.spin_drag, reach: 0.0, quiet: 0.0, nap: NONE, first: NONE, alive: true, hand: false, joined: false, knots: 0 }
     let b = w.free_body.pop() ?? w.mass.len().to_u32()
     if b.to_u64() == w.mass.len() {
         w.mass.push(m)
@@ -141,14 +145,96 @@ pub fn World.add(mut w: World, s: Solid) -> u32 {
     w.count += 1
     b
 }
-/// Adds another shape to a body, its middle and turn seen from the body. It does not change the body's weight or balance.
-pub fn World.part(mut w: World, b: u32, s: Solid, at: V3, turn: Turn) -> u32 requires b.to_u64() < w.mass.len() {
+/// Weight, middle and balance of a body from all its shapes.
+fn World.balance(mut w: World, b: u32) {
     let i = b.to_u64()
-    let p = Part { body: b, form: s.form, at, turn, half: s.half, grip: s.grip, spring: s.spring, kin: s.kin, layer: s.layer, meets: s.meets, low: at, high: at, next: w.mass[i].first, leaf: NONE, alive: true }
+    if w.mass[i].light == 0.0 { return }
+    let (sum, mid) = (0.0f32, v3(0.0, 0.0, 0.0))
+    let k = w.mass[i].first
+    while k != NONE {
+        let q = k.to_u64()
+        sum += w.parts[q].weight
+        mid = mid.add(w.parts[q].at.mul(w.parts[q].weight))
+        k = w.parts[q].next
+    }
+    if sum <= 0.0 { return }
+    mid = mid.mul(1.0 / sum)
+    let all: [f32; 6] = [0.0; 6]
+    w.mass[i].reach = 0.0
+    k = w.mass[i].first
+    while k != NONE {
+        let q = k.to_u64()
+        w.parts[q].at = w.parts[q].at.sub(mid)
+        let (d, m, turn, h) = (w.parts[q].at, w.parts[q].weight, w.parts[q].turn, w.parts[q].half)
+        let own = if w.parts[q].form == .Hull { w.hulls[w.parts[q].shape.to_u64()].turns } else {
+            let e = inertia(w.parts[q].form, h)
+            [e.x, e.y, e.z, 0.0, 0.0, 0.0]
+        }
+        let r = turned_mass(own, turn)
+        all[0] += m * (r[0] + d.y * d.y + d.z * d.z)
+        all[1] += m * (r[1] + d.x * d.x + d.z * d.z)
+        all[2] += m * (r[2] + d.x * d.x + d.y * d.y)
+        all[3] += m * (r[3] - d.x * d.y)
+        all[4] += m * (r[4] - d.x * d.z)
+        all[5] += m * (r[5] - d.y * d.z)
+        let size = match w.parts[q].form {
+            .Ball => h.x
+            .Rod => h.x + h.y
+            _ => h.size()
+        }
+        w.mass[i].reach = std.f32.max(w.mass[i].reach, d.size() + size)
+        k = w.parts[q].next
+    }
+    let back = undone(all)
+    w.mass[i].light = 1.0 / sum
+    w.mass[i].ease = v3(back[0], back[1], back[2])
+    w.mass[i].aslant = back
+    w.mass[i].askew = back[3].abs() + back[4].abs() + back[5].abs() > 1.0e-5 * (back[0] + back[1] + back[2])
+    w.mass[i].mid = w.mass[i].mid.add(mid)
+    w.mass[i].at = w.mass[i].at.add(w.mass[i].turn.rot(mid))
+    w.mass[i].weigh()
+    if w.mass[i].joined { for j in 0..w.joints.len() {
+        if w.joints[j].a == b { w.joints[j].on_a = w.joints[j].on_a.sub(mid) }
+        if w.joints[j].b == b { w.joints[j].on_b = w.joints[j].on_b.sub(mid) }
+    } }
+}
+/// Six numbers of a body that is turned.
+fn turned_mass(m: [f32; 6], q: Turn) -> [f32; 6] {
+    let (x, y, z) = (q.rot(v3(1.0, 0.0, 0.0)), q.rot(v3(0.0, 1.0, 0.0)), q.rot(v3(0.0, 0.0, 1.0)))
+    // row by row of the turn, as the turn of its columns
+    let (r0, r1, r2) = (v3(x.x, y.x, z.x), v3(x.y, y.y, z.y), v3(x.z, y.z, z.z))
+    let (a, b, c) = (times(m, r0), times(m, r1), times(m, r2))
+    [r0.dot(a), r1.dot(b), r2.dot(c), r0.dot(b), r0.dot(c), r1.dot(c)]
+}
+/// Keeps a shape without hollows for bodies with .Hull, and returns its number.
+pub fn World.hull(mut w: World, move h: Hull) -> u32 {
+    w.hulls.push(move h)
+    w.hulls.len().to_u32() - 1
+}
+/// Keeps triangles for a body with .Mesh that stays where it is, and returns their number.
+pub fn World.mesh(mut w: World, move m: Mesh) -> u32 {
+    w.meshes.push(move m)
+    w.meshes.len().to_u32() - 1
+}
+/// Ground made of triangles, where they say they are.
+pub fn World.ground(mut w: World, move m: Mesh, grip: f32) -> u32 {
+    let k = w.mesh(move m)
+    w.add(Solid { shape: k, grip, ..Solid.fixed(v3(0.0, 0.0, 0.0), .Mesh, v3(1.0, 1.0, 1.0)) })
+}
+/// Adds another shape to a body, its place and turn seen from where the body was added. Its weight counts.
+pub fn World.part(mut w: World, b: u32, s: Solid, where_at: V3, turn: Turn) -> u32 requires b.to_u64() < w.mass.len() {
+    let at = where_at
+    let i = b.to_u64()
+    let half = s.half
+    if s.form == .Hull {
+        half = w.hulls[s.shape.to_u64()].half
+        at = at.add(turn.rot(w.hulls[s.shape.to_u64()].mid))
+    }
+    let p = Part { body: b, form: s.form, shape: s.shape, weight: if w.mass[i].light > 0.0 { s.weight } else { 0.0 }, at: at.sub(w.mass[i].mid), turn, half, grip: s.grip, spring: s.spring, kin: s.kin, layer: s.layer, meets: s.meets, low: at, high: at, next: w.mass[i].first, leaf: NONE, alive: true }
     let k = w.free_part.pop() ?? w.parts.len().to_u32()
     if k.to_u64() == w.parts.len() { w.parts.push(p) } else { w.parts[k.to_u64()] = p }
     w.mass[i].first = k
-    w.mass[i].reach = std.f32.max(w.mass[i].reach, at.size() + (if s.form == .Box { s.half.size() } else { s.half.x + (if s.form == .Rod { s.half.y } else { 0.0 }) }))
+    if w.mass[i].light > 0.0 { w.balance(b) } else { w.mass[i].reach = 0.0 }
     w.fatten(k.to_u64(), 0.0)
     let (low, high) = (w.parts[k.to_u64()].low, w.parts[k.to_u64()].high)
     if w.mass[i].light > 0.0 { w.moving.add(k, low, high) } else { w.still.add(k, low, high) }
@@ -190,7 +276,7 @@ pub fn World.remove(mut w: World, b: u32) requires b.to_u64() < w.mass.len() && 
     w.count -= 1
 }
 
-pub fn World.place(w: World, b: u32) -> Pose requires b.to_u64() < w.mass.len() { Pose { at: w.mass[b.to_u64()].at, turn: w.mass[b.to_u64()].turn } }
+pub fn World.place(w: World, b: u32) -> Pose requires b.to_u64() < w.mass.len() { Pose { at: w.mass[b.to_u64()].at.sub(w.mass[b.to_u64()].turn.rot(w.mass[b.to_u64()].mid)), turn: w.mass[b.to_u64()].turn } }
 pub fn World.speed(w: World, b: u32) -> V3 requires b.to_u64() < w.mass.len() { w.flux[b.to_u64()].speed() }
 pub fn World.spin(w: World, b: u32) -> V3 requires b.to_u64() < w.mass.len() { w.flux[b.to_u64()].spin() }
 pub fn World.set_speed(mut w: World, b: u32, speed: V3, spin: V3) requires b.to_u64() < w.mass.len() && b > 0 {
@@ -220,7 +306,7 @@ pub fn World.put(mut w: World, b: u32, at: V3, turn: Turn) requires b.to_u64() <
     w.wake(b)
     let i = b.to_u64()
     if w.mass[i].light == 0.0 { w.rouse(i) }
-    w.mass[i].at = at
+    w.mass[i].at = at.add(turn.rot(w.mass[i].mid))
     w.mass[i].turn = turn
     w.mass[i].weigh()
     w.follow(i, 0.0)
@@ -229,7 +315,7 @@ pub fn World.put(mut w: World, b: u32, at: V3, turn: Turn) requires b.to_u64() <
 /// Takes a body without weight to a place within the next step, so that what stands on it or before it is carried or pushed: a lift, a door, a fist.
 pub fn World.carry(mut w: World, b: u32, at: V3, turn: Turn, dt: f32) requires b.to_u64() < w.mass.len() && b > 0 && dt > 0.0 {
     let i = b.to_u64()
-    let v = at.sub(w.mass[i].at).mul(1.0 / dt)
+    let v = at.add(turn.rot(w.mass[i].mid)).sub(w.mass[i].at).mul(1.0 / dt)
     let s = as_way(turn.after(w.mass[i].turn.back())).mul(1.0 / dt)
     if !w.mass[i].hand {
         w.mass[i].hand = true
@@ -249,6 +335,10 @@ pub fn World.carry(mut w: World, b: u32, at: V3, turn: Turn, dt: f32) requires b
 
 /// The six numbers of how it takes to turning, as it is turned now.
 pub fn Mass.weigh(mut m: Mass) {
+    if m.askew {
+        m.bulk = turned_mass(m.aslant, m.turn)
+        return
+    }
     let (x, y, z) = (m.turn.rot(v3(1.0, 0.0, 0.0)), m.turn.rot(v3(0.0, 1.0, 0.0)), m.turn.rot(v3(0.0, 0.0, 1.0)))
     let (a, b, c) = (x.mul(m.ease.x), y.mul(m.ease.y), z.mul(m.ease.z))
     m.bulk = [a.x * x.x + b.x * y.x + c.x * z.x, a.y * x.y + b.y * y.y + c.y * z.y, a.z * x.z + b.z * y.z + c.z * z.z, a.x * x.y + b.x * y.y + c.x * z.y, a.x * x.z + b.x * y.z + c.x * z.z, a.y * x.z + b.y * y.z + c.y * z.z]
@@ -257,16 +347,30 @@ pub fn Mass.weigh(mut m: Mass) {
 pub fn times(m: [f32; 6], p: V3) -> V3 { v3(m[0] * p.x + m[3] * p.y + m[4] * p.z, m[3] * p.x + m[1] * p.y + m[5] * p.z, m[4] * p.x + m[5] * p.y + m[2] * p.z) }
 
 /// Where a shape is and how large a box holds it, `ahead` metres of slack included.
-fn Part.bounds(p: Part, m: Mass) -> (V3, V3) {
+fn Part.bounds(p: Part, m: Mass, w: World) -> (V3, V3) {
     let mid = m.at.add(m.turn.rot(p.at))
     let h = p.half
+    if p.form == .Mesh { return box_round(Pose { turn: m.turn.after(p.turn), at: mid }, w.meshes[p.shape.to_u64()].low, w.meshes[p.shape.to_u64()].high) }
+    if p.form == .Hull {
+        let back = m.turn.after(p.turn).back()
+        let (x, y, z) = (back.rot(v3(1.0, 0.0, 0.0)), back.rot(v3(0.0, 1.0, 0.0)), back.rot(v3(0.0, 0.0, 1.0)))
+        let s = p.shape.to_u64()
+        let (low, high) = (v3(1.0e9, 1.0e9, 1.0e9), v3(-1.0e9, -1.0e9, -1.0e9))
+        for i in 0..w.hulls[s].n.to_u64() {
+            let c = w.hulls[s].points[i]
+            let q = v3(x.dot(c), y.dot(c), z.dot(c))
+            low = least_of(low, q)
+            high = most_of(high, q)
+        }
+        return (mid.add(low), mid.add(high))
+    }
     let e = match p.form {
         .Ball => v3(h.x, h.x, h.x)
         .Rod => {
             let y = m.turn.rot(p.turn.rot(v3(0.0, h.y, 0.0)))
             v3(y.x.abs() + h.x, y.y.abs() + h.x, y.z.abs() + h.x)
         }
-        .Box => {
+        _ => {
             let q = m.turn.after(p.turn)
             let (x, y, z) = (q.rot(v3(h.x, 0.0, 0.0)), q.rot(v3(0.0, h.y, 0.0)), q.rot(v3(0.0, 0.0, h.z)))
             v3(x.x.abs() + y.x.abs() + z.x.abs(), x.y.abs() + y.y.abs() + z.y.abs(), x.z.abs() + y.z.abs() + z.z.abs())
@@ -276,7 +380,7 @@ fn Part.bounds(p: Part, m: Mass) -> (V3, V3) {
 }
 fn World.fatten(mut w: World, k: u64, dt: f32) {
     let b = w.parts[k].body.to_u64()
-    let (low, high) = w.parts[k].bounds(w.mass[b])
+    let (low, high) = w.parts[k].bounds(w.mass[b], w)
     let size = high.sub(low)
     let room = if w.mass[b].light > 0.0 || w.mass[b].hand { std.f32.min(0.05, 0.125 * std.f32.max(size.x, std.f32.max(size.y, size.z))) + NEAR } else { NEAR }
     let go = w.speed(w.parts[k].body).mul(dt)
@@ -289,7 +393,7 @@ fn Mass.strayed(m: Mass, w: World, speed: V3, dt: f32) -> bool {
     let go = speed.mul(dt)
     while k != NONE {
         let q = k.to_u64()
-        let (low, high) = w.parts[q].bounds(m)
+        let (low, high) = w.parts[q].bounds(m, w)
         let (a, b) = (w.parts[q].low, w.parts[q].high)
         if low.x + std.f32.min(go.x, 0.0) < a.x || low.y + std.f32.min(go.y, 0.0) < a.y || low.z + std.f32.min(go.z, 0.0) < a.z || high.x + std.f32.max(go.x, 0.0) > b.x || high.y + std.f32.max(go.y, 0.0) > b.y || high.z + std.f32.max(go.z, 0.0) > b.z { return true }
         k = w.parts[q].next
@@ -312,7 +416,7 @@ fn World.follow(mut w: World, i: u64, dt: f32) {
 // ---- who is near whom ----
 
 /// What shape k may meet and has not met yet.
-fn World.seek(w: World, k: u32, mut found: Vec<u32>, mut out: Vec<[u32; 2]>) {
+fn World.seek(w: World, k: u32, mut found: Vec<u32>, mut out: Vec<[u32; 3]>) {
     let i = k.to_u64()
     if !w.parts[i].alive { return }
     let (low, high) = (w.parts[i].low, w.parts[i].high)
@@ -326,22 +430,50 @@ fn World.seek(w: World, k: u32, mut found: Vec<u32>, mut out: Vec<[u32; 2]>) {
         if w.parts[i].kin != 0 && w.parts[i].kin == w.parts[o.to_u64()].kin { continue }
         if w.parts[i].layer & w.parts[o.to_u64()].meets == 0 || w.parts[o.to_u64()].layer & w.parts[i].meets == 0 { continue }
         if w.mass[b.to_u64()].joined && w.mass[c.to_u64()].joined && w.bound.has(pair_of(b, c)) { continue }
-        if !w.pairs.has(pair_of(k, o)) { out.push([std.num.min(k, o), std.num.max(k, o)]) }
+        if w.parts[i].form == .Mesh {
+            w.seek_mesh(k, o, mut out)
+            continue
+        }
+        if w.parts[o.to_u64()].form == .Mesh {
+            w.seek_mesh(o, k, mut out)
+            continue
+        }
+        if !w.pairs.has(pair_of(k, o)) { out.push([std.num.min(k, o), std.num.max(k, o), NONE]) }
     }
 }
+/// Every triangle of mesh m that shape k may meet is a pair of its own.
+fn World.seek_mesh(w: World, m: u32, k: u32, mut out: Vec<[u32; 3]>) {
+    let (i, j) = (m.to_u64(), k.to_u64())
+    let b = w.parts[i].body.to_u64()
+    let p = Pose { turn: w.mass[b].turn, at: w.mass[b].at }.after(Pose { turn: w.parts[i].turn, at: w.parts[i].at })
+    let (low, high) = box_round(p.undo(), w.parts[j].low, w.parts[j].high)
+    let all: Vec<u32> = []
+    w.meshes[w.parts[i].shape.to_u64()].find(low, high, mut all)
+    for t in all { if !w.pairs.has(slip_key(m, k, t)) { out.push([m, k, t]) } }
+}
+/// A mesh, a shape and a triangle as one number: up to 32,768 parts of meshes, and 16 million of the others.
+@inline
+pub fn slip_key(m: u32, k: u32, t: u32) -> u64 { 0x8000_0000_0000_0000 | (m.to_u64() << 48) | (k.to_u64() << 24) | t.to_u64() }
 @inline
 fn pair_of(a: u32, b: u32) -> u64 { (std.num.min(a, b).to_u64() << 32) | std.num.max(a, b).to_u64() }
-fn World.begin(mut w: World, ka: u32, kb: u32) {
+/// Meshes, then hulls, boxes, and what is round last: fewer kinds of pairs to tell apart.
+fn Form.rank(f: Form) -> u32 {
+    match f {
+        .Mesh => 0
+        .Hull => 1
+        .Box => 2
+        _ => 3
+    }
+}
+pub fn World.begin(mut w: World, ka: u32, kb: u32, tri: u32) {
     let (sa, sb) = (ka, kb)
-    // a body that moves is b, and the rounder one is a last of all: fewer kinds to tell apart
-    let (fa, fb) = (w.parts[sa.to_u64()].form, w.parts[sb.to_u64()].form)
-    if fa != .Box && fb == .Box {
+    if w.parts[sa.to_u64()].form.rank() > w.parts[sb.to_u64()].form.rank() {
         sa = kb
         sb = ka
     }
     let (i, j) = (sa.to_u64(), sb.to_u64())
     let zero = v3(0.0, 0.0, 0.0)
-    let t = Touch { sa, sb, a: w.parts[i].body, b: w.parts[j].body, n: 0, out: zero, on_a: [zero; 4], on_b: [zero; 4], id: [0; 4], grip: (w.parts[i].grip * w.parts[j].grip).sqrt(), spring: std.f32.max(w.parts[i].spring, w.parts[j].spring), was_at: zero, was_turn: NO_TURN, kept: false, slot: w.active.len().to_u32(), met: false, news: 0 }
+    let t = Touch { sa, sb, tri, a: w.parts[i].body, b: w.parts[j].body, n: 0, out: zero, on_a: [zero; 4], on_b: [zero; 4], id: [0; 4], grip: (w.parts[i].grip * w.parts[j].grip).sqrt(), spring: std.f32.max(w.parts[i].spring, w.parts[j].spring), was_at: zero, was_turn: NO_TURN, kept: false, slot: w.active.len().to_u32(), met: false, news: 0 }
     let n = w.free_touch.pop() ?? w.touches.len().to_u32()
     if n.to_u64() == w.touches.len() {
         w.touches.push(t)
@@ -360,7 +492,8 @@ fn World.idle(mut w: World, n: u64) {
 fn World.part_ways(mut w: World, n: u64) {
     let t = w.active[n]
     w.idle(n)
-    w.pairs.take(pair_of(w.touches[t.to_u64()].sa, w.touches[t.to_u64()].sb))
+    let (sa, sb, tri) = (w.touches[t.to_u64()].sa, w.touches[t.to_u64()].sb, w.touches[t.to_u64()].tri)
+    w.pairs.take(if tri == NONE { pair_of(sa, sb) } else { slip_key(sa, sb, tri) })
     w.touches[t.to_u64()].n = 0
     w.free_touch.push(t)
 }
@@ -371,6 +504,18 @@ const BEGUN: u32 = 2
 fn Touch.feel(mut t: Touch, me: u32, w: World, heard: Heard, dt: f32) {
     let (sa, sb) = (t.sa.to_u64(), t.sb.to_u64())
     let (la, ha, lb, hb) = (w.parts[sa].low, w.parts[sa].high, w.parts[sb].low, w.parts[sb].high)
+    if t.tri != NONE {
+        let (m, a) = (w.parts[sa].shape.to_u64(), w.parts[sa].body.to_u64())
+        let p = Pose { turn: w.mass[a].turn, at: w.mass[a].at }.after(Pose { turn: w.parts[sa].turn, at: w.parts[sa].at })
+        let k = w.meshes[m].tris[t.tri.to_u64()]
+        la = v3(1.0e30, 1.0e30, 1.0e30)
+        ha = v3(-1.0e30, -1.0e30, -1.0e30)
+        for i in 0u64..3 {
+            let q = p.at.add(p.turn.rot(w.meshes[m].points[k[i].to_u64()]))
+            la = least_of(la, q)
+            ha = most_of(ha, q)
+        }
+    }
     if la.x > hb.x || lb.x > ha.x || la.y > hb.y || lb.y > ha.y || la.z > hb.z || lb.z > ha.z {
         t.news = GONE
         heard.add(me)
@@ -381,7 +526,7 @@ fn Touch.feel(mut t: Touch, me: u32, w: World, heard: Heard, dt: f32) {
     let at = back.rot(w.mass[b].at.sub(w.mass[a].at))
     let turn = back.after(w.mass[b].turn)
     if t.kept {
-        let small = std.f32.min(w.parts[sa].half.x, w.parts[sb].half.x)
+        let small = if t.tri != NONE { w.parts[sb].half.x } else { std.f32.min(w.parts[sa].half.x, w.parts[sb].half.x) }
         let may = std.f32.min(if t.n > 0 { 0.05 } else { NEAR }, small * 0.25)
         let gone = at.sub(t.was_at)
         let q = t.was_turn.back().after(turn)
@@ -392,7 +537,19 @@ fn Touch.feel(mut t: Touch, me: u32, w: World, heard: Heard, dt: f32) {
     let f = Meeting { n: 0, out: v3(0.0, 1.0, 0.0), on_a: [v3(0.0, 0.0, 0.0); 8], on_b: [v3(0.0, 0.0, 0.0); 8], id: [0; 8], gap: [0.0; 8] }
     let p = Pose { turn, at }
     let (pa, pb) = (Pose { turn: w.parts[sa].turn, at: w.parts[sa].at }, p.after(Pose { turn: w.parts[sb].turn, at: w.parts[sb].at }))
-    f.find(w.parts[sa].form, pa, w.parts[sa].half, w.parts[sb].form, pb, w.parts[sb].half, std.f32.max(NEAR, fast))
+    let reach = std.f32.max(NEAR, fast)
+    let (fa, fb) = (w.parts[sa].form, w.parts[sb].form)
+    if fa.rank() >= 2 { f.find(fa, pa, w.parts[sa].half, fb, pb, w.parts[sb].half, reach) } else {
+        // in the space of the first one
+        let r = pa.undo().after(pb)
+        let bare = if fa == .Mesh { w.meshes[w.parts[sa].shape.to_u64()].bare_of(t.tri.to_u64()) } else { 255u8 }
+        if fa == .Mesh { f.meet(w.meshes[w.parts[sa].shape.to_u64()].slip(t.tri.to_u64()), fb, w.parts[sb].half, w, w.parts[sb].shape, r, reach, bare) } else { f.meet(w.hulls[w.parts[sa].shape.to_u64()], fb, w.parts[sb].half, w, w.parts[sb].shape, r, reach, bare) }
+        f.out = pa.turn.rot(f.out)
+        for i in 0..f.n.to_u64() {
+            f.on_a[i] = pa.at.add(pa.turn.rot(f.on_a[i]))
+            f.on_b[i] = pa.at.add(pa.turn.rot(f.on_b[i]))
+        }
+    }
     f.fewer()
     let before = t.n
     let e = w.echoes.view_of()[me.to_u64()..me.to_u64() + 1]
@@ -417,6 +574,13 @@ fn Touch.feel(mut t: Touch, me: u32, w: World, heard: Heard, dt: f32) {
     } else if before == 0 {
         t.news = BEGUN
         heard.add(me)
+    }
+}
+fn Meeting.meet(mut f: Meeting, a: Hull, form: Form, half: V3, w: World, shape: u32, p: Pose, reach: f32, bare: u8) {
+    match form {
+        .Hull => f.hulls(a, w.hulls[shape.to_u64()], p, reach, bare)
+        .Box => f.hulls(a, Hull.block(half), p, reach, bare)
+        _ => f.round_on(a, Core.of(form, half, .None, p), p.at, reach, bare)
     }
 }
 /// What came of feeling contact number t.
@@ -544,7 +708,13 @@ pub fn World.first(w: World, from: V3, way: V3, far: f32, meets: u32) -> Option<
         let b = w.parts[i].body.to_u64()
         let p = Pose { turn: w.mass[b].turn, at: w.mass[b].at }.after(Pose { turn: w.parts[i].turn, at: w.parts[i].at })
         let back = p.turn.back()
-        if line_meets(w.parts[i].form, w.parts[i].half, back.rot(from.sub(p.at)), back.rot(way), best.far) is .Some(m) { best = Met { body: w.parts[i].body, far: m.0, out: p.turn.rot(m.1) } }
+        let (o, d, s) = (back.rot(from.sub(p.at)), back.rot(way), w.parts[i].shape.to_u64())
+        let hit = match w.parts[i].form {
+            .Mesh => w.meshes[s].meets(o, d, best.far)
+            .Hull => w.hulls[s].meets(o, d, best.far)
+            _ => line_meets(w.parts[i].form, w.parts[i].half, o, d, best.far)
+        }
+        if hit is .Some(m) { best = Met { body: w.parts[i].body, far: m.0, out: p.turn.rot(m.1) } }
     }
     if best.body == NONE { .None } else { .Some(best) }
 }

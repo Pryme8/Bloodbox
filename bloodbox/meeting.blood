@@ -349,3 +349,231 @@ pub fn line_meets(form: Form, h: V3, from: V3, way: V3, far: f32) -> Option<(f32
     }
     if hit { .Some((best, out)) } else { .None }
 }
+
+// ---- shapes with any corners ----
+
+/// Whether an edge of h is what reaches farthest along d, which is square to it.
+priv fn Hull.leads(h: Hull, e: u64, d: V3) -> bool {
+    let k = h.edges[e]
+    let (p, q) = (h.points[k[0].to_u64()], h.points[k[1].to_u64()])
+    if h.side_count == 2 {
+        // the third corner of a triangle
+        let t = h.points[3 - k[0].to_u64() - k[1].to_u64()]
+        return t.sub(p).dot(d) < 0.0
+    }
+    let w = q.sub(p)
+    let (m, n) = (h.sides[k[2].to_u64()].out, h.sides[k[3].to_u64()].out)
+    let s = m.cross(n).dot(w)
+    m.cross(d).dot(w) * s >= 0.0 && d.cross(n).dot(w) * s >= 0.0
+}
+/// Two of them, b's place seen from a. bare: if a is a triangle of a mesh, which of its edges count; then only its front is felt. 255 for everything else.
+pub fn Meeting.hulls(mut m: Meeting, a: Hull, b: Hull, p: Pose, reach: f32, bare: u8) {
+    let slip = bare != 255
+    let w = [v3(0.0, 0.0, 0.0); 32]
+    for i in 0..b.n.to_u64() { w[i] = p.at.add(p.turn.rot(b.points[i])) }
+    if slip && a.sides[0].out.dot(p.at) < a.sides[0].off { return }
+    let (sa, ia) = (-1.0e9f32, 0u64)
+    for s in 0..(if slip { 1u64 } else { a.side_count.to_u64() }) {
+        let d: f32 = 1.0e9
+        for i in 0..b.n.to_u64() { d = std.f32.min(d, a.sides[s].out.dot(w[i])) }
+        d -= a.sides[s].off
+        if d > reach { return }
+        if d > sa {
+            sa = d
+            ia = s
+        }
+    }
+    let back = p.undo()
+    let u = [v3(0.0, 0.0, 0.0); 32]
+    for i in 0..a.n.to_u64() { u[i] = back.at.add(back.turn.rot(a.points[i])) }
+    let (sb, ib) = (-1.0e9f32, 0u64)
+    for s in 0..b.side_count.to_u64() {
+        let d: f32 = 1.0e9
+        for i in 0..a.n.to_u64() { d = std.f32.min(d, b.sides[s].out.dot(u[i])) }
+        d -= b.sides[s].off
+        if d > reach { return }
+        if d > sb {
+            sb = d
+            ib = s
+        }
+    }
+    let (se, ea, eb, eo) = (-1.0e9f32, 0u64, 0u64, v3(0.0, 1.0, 0.0))
+    for i in 0..a.edge_count.to_u64() {
+        let (a0, a1) = (a.points[a.edges[i][0].to_u64()], a.points[a.edges[i][1].to_u64()])
+        let e = a1.sub(a0)
+        for j in 0..b.edge_count.to_u64() {
+            let b0 = w[b.edges[j][0].to_u64()]
+            let f = w[b.edges[j][1].to_u64()].sub(b0)
+            let c = e.cross(f)
+            let l2 = c.dot(c)
+            if l2 < 1.0e-5 * e.dot(e) * f.dot(f) { continue }
+            for s in [1.0f32, -1.0] {
+                let n = c.mul(s / l2.sqrt())
+                let d = b0.sub(a0).dot(n)
+                if d <= se || !a.leads(i, n) || !b.leads(j, back.turn.rot(n.mul(-1.0))) { continue }
+                if d > reach { return }
+                se = d
+                ea = i
+                eb = j
+                eo = n
+            }
+        }
+    }
+    let best = std.f32.max(sa, sb)
+    let (on_b, by_edge) = (sb > sa + 0.001, se > best * (if best < 0.0 { 0.95 } else { 1.0 }) + 0.002)
+    if slip && (on_b || by_edge) {
+        let n = if by_edge { eo } else { p.turn.rot(b.sides[ib].out).mul(-1.0) }
+        // against which edge of the triangle does it push? one that lies in a floor is not there
+        if !a.may_push(n, bare) {
+            m.side_to_side(a, 0, b, p, reach, 0)
+            return
+        }
+    }
+    if by_edge {
+        let (a0, b0) = (a.points[a.edges[ea][0].to_u64()], w[b.edges[eb][0].to_u64()])
+        let (e, f, r) = (a.points[a.edges[ea][1].to_u64()].sub(a0).unit(), w[b.edges[eb][1].to_u64()].sub(b0).unit(), b0.sub(a0))
+        let c = e.dot(f)
+        let (x, y) = (r.dot(e), r.dot(f))
+        let k = 1.0 / std.f32.max(1.0 - c * c, 1.0e-6)
+        m.out = eo
+        m.add(a0.add(e.mul((x - c * y) * k)), b0.add(f.mul((c * x - y) * k)), se, 0x8000_0000 | (ea * 128 + eb).to_u32())
+        return
+    }
+    if !on_b {
+        m.side_to_side(a, ia, b, p, reach, 0)
+        return
+    }
+    m.side_to_side(b, ib, a, back, reach, 1)
+    m.out = p.turn.rot(m.out.mul(-1.0))
+    for k in 0..m.n.to_u64() {
+        let (c, e) = (m.on_a[k], m.on_b[k])
+        m.on_a[k] = p.at.add(p.turn.rot(e))
+        m.on_b[k] = p.at.add(p.turn.rot(c))
+    }
+}
+/// Whether a push along n off this triangle is straight off it, or off an edge that stands out.
+priv fn Hull.may_push(a: Hull, n: V3, bare: u8) -> bool {
+    let o = a.sides[0].out
+    if n.dot(o) > 0.999 { return true }
+    for e in 0u64..3 {
+        let (x, y) = (a.points[a.edges[e][0].to_u64()], a.points[a.edges[e][1].to_u64()])
+        let side = y.sub(x).cross(o).unit()
+        if n.dot(side) > 0.01 && bare & (1u8 << e.to_u8()) == 0 { return false }
+    }
+    n.dot(o) > -0.01
+}
+/// The side of b that looks most at side s of a, cut to what lies over it.
+priv fn Meeting.side_to_side(mut m: Meeting, a: Hull, s: u64, b: Hull, p: Pose, reach: f32, flip: u32) {
+    let o = a.sides[s].out
+    let home = p.turn.back().rot(o)
+    let (least, t) = (2.0f32, 0u64)
+    for i in 0..b.side_count.to_u64() {
+        let d = b.sides[i].out.dot(home)
+        if d < least {
+            least = d
+            t = i
+        }
+    }
+    let (from, tag) = ([v3(0.0, 0.0, 0.0); 64], [0u32; 64])
+    let n: u64 = 0
+    for i in b.sides[t].from..b.sides[t].from + b.sides[t].count {
+        let k = b.ring[i.to_u64()]
+        from[n] = p.at.add(p.turn.rot(b.points[k.to_u64()]))
+        tag[n] = k.to_u32()
+        n += 1
+    }
+    let (g, count) = (a.sides[s].from.to_u64(), a.sides[s].count.to_u64())
+    for e in 0..count {
+        let (x, y) = (a.points[a.ring[g + e].to_u64()], a.points[a.ring[g + (e + 1) % count].to_u64()])
+        let side = y.sub(x).cross(o).unit()
+        let far = side.dot(x)
+        let (to, tags, k) = (from, tag, 0u64)
+        let was = from[n - 1]
+        let (was_d, was_tag) = (side.dot(was) - far, tag[n - 1])
+        for q in 0..n {
+            let d = side.dot(from[q]) - far
+            if (d <= 0.0) != (was_d <= 0.0) {
+                to[k] = was.add(from[q].sub(was).mul(was_d / (was_d - d)))
+                tags[k] = (if d <= 0.0 { tag[q] & 63 } else { was_tag & 63 }) | ((e.to_u32() + 1) << 6) | (if d <= 0.0 { 0x1000u32 } else { 0 })
+                k += 1
+            }
+            if d <= 0.0 {
+                to[k] = from[q]
+                tags[k] = tag[q]
+                k += 1
+            }
+            was = from[q]
+            was_d = d
+            was_tag = tag[q]
+            if k >= 62 { break }
+        }
+        from = to
+        tag = tags
+        n = k
+        if n == 0 { return }
+    }
+    m.out = o
+    for q in 0..n {
+        let d = o.dot(from[q]) - a.sides[s].off
+        if d <= reach { m.add(from[q].sub(o.mul(d)), from[q], d, tag[q] | (s.to_u32() << 16) | (flip << 30)) }
+    }
+}
+/// A ball or a rod on any other shape, in that shape's space.
+pub fn Meeting.round_on(mut m: Meeting, a: Hull, core: Core, mid: V3, reach: f32, bare: u8) {
+    let slip = bare != 255
+    if slip && a.sides[0].out.dot(mid) < a.sides[0].off { return }
+    let c = Core { n: a.n.to_u64(), p: a.points, r: 0.0 }
+    let d = c.near(core)
+    if d.far - core.r > reach { return }
+    let deep = d.far < 1.0e-4
+    let n = if deep { v3(0.0, 0.0, 0.0) } else { d.b.sub(d.a).mul(1.0 / d.far) }
+    // the side it lies on, if it does
+    let (best, s) = (-1.0e9f32, 0u64)
+    for i in 0..(if slip { 1u64 } else { a.side_count.to_u64() }) {
+        let o = a.sides[i].out
+        let k = if deep {
+            let low: f32 = 1.0e9
+            for q in 0..core.n { low = std.f32.min(low, o.dot(core.p[q])) }
+            low - a.sides[i].off
+        } else { o.dot(n) }
+        if k > best {
+            best = k
+            s = i
+        }
+    }
+    let flat = deep || best > 0.98 || (slip && !a.may_push(n, bare))
+    if !flat || (core.n == 1 && !deep && best > 0.999) {
+        m.out = n
+        m.add(d.a, d.b.sub(n.mul(core.r)), d.far - core.r, 1)
+        return
+    }
+    let o = a.sides[s].out
+    let (p, q) = (core.p[0], core.p[if core.n == 2 { 1u64 } else { 0 }])
+    let (low, high) = (0.0f32, 1.0f32)
+    let (g, count) = (a.sides[s].from.to_u64(), a.sides[s].count.to_u64())
+    for e in 0..count {
+        let (x, y) = (a.points[a.ring[g + e].to_u64()], a.points[a.ring[g + (e + 1) % count].to_u64()])
+        let side = y.sub(x).cross(o).unit()
+        let far = side.dot(x)
+        let (u, v) = (side.dot(p) - far, side.dot(q) - far)
+        if u > 0.0 && v > 0.0 {
+            // over the edge: the next triangle has it, if there is one
+            if slip || deep { return }
+            m.out = n
+            m.add(d.a, d.b.sub(n.mul(core.r)), d.far - core.r, 1)
+            return
+        }
+        if u > 0.0 { low = std.f32.max(low, u / (u - v)) }
+        if v > 0.0 { high = std.f32.min(high, u / (u - v)) }
+    }
+    if low > high { return }
+    m.out = o
+    let id: u32 = 2
+    for z in [low, high] {
+        let r = p.add(q.sub(p).mul(z))
+        let k = o.dot(r) - a.sides[s].off
+        if k - core.r <= reach { m.add(r.sub(o.mul(k)), r.sub(o.mul(core.r)), k - core.r, id) }
+        id += 1
+        if core.n == 1 || high - low < 1.0e-4 { break }
+    }
+}

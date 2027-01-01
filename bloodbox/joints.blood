@@ -13,7 +13,7 @@ pub struct Tether {
 }
 
 /// The opposite of six numbers that say how something takes to being pushed.
-priv fn undone(m: [f32; 6]) -> [f32; 6] {
+pub fn undone(m: [f32; 6]) -> [f32; 6] {
     let (a, b, c, d, e, f) = (m[0], m[1], m[2], m[3], m[4], m[5])
     let (x, y, z) = (b * c - f * f, e * f - d * c, d * f - e * b)
     let det = a * x + d * y + e * z
@@ -33,9 +33,11 @@ priv fn twist(q: Turn, way: V3) -> f32 {
     if a > std.f32.PI { a - std.f32.TAU } else if a < 0.0 - std.f32.PI { a + std.f32.TAU } else { a }
 }
 
+/// Where the middle of a body's weight is.
+fn World.stand(w: World, b: u32) -> Pose { Pose { at: w.mass[b.to_u64()].at, turn: w.mass[b.to_u64()].turn } }
 /// Joins two bodies as they stand now, at a place in the world. Change what you like in w.joints[the answer]. Two that are joined do not feel each other.
 pub fn World.join(mut w: World, how: Joins, a: u32, b: u32, at: V3, way: V3) -> u64 requires b.to_u64() < w.mass.len() && a.to_u64() < w.mass.len() {
-    let (p, q) = (w.place(a), w.place(b))
+    let (p, q) = (w.stand(a), w.stand(b))
     let (ia, ib) = (p.turn.back(), q.turn.back())
     let zero = v3(0.0, 0.0, 0.0)
     w.ties = true
@@ -109,7 +111,7 @@ pub fn World.hinge(mut w: World, a: u32, b: u32, at: V3, way: V3, least: f32, mo
 /// From a place on one to a place on the other, as long as they are apart now, times `slack`.
 pub fn World.rope(mut w: World, a: u32, from: V3, b: u32, to: V3, slack: f32) -> u64 requires b.to_u64() < w.mass.len() && a.to_u64() < w.mass.len() {
     let j = w.join(.Rope, a, b, to, v3(0.0, 0.0, 0.0))
-    let p = w.place(a)
+    let p = w.stand(a)
     w.joints[j].on_a = p.turn.back().rot(from.sub(p.at))
     w.joints[j].long = to.sub(from).size() * slack
     j
@@ -135,13 +137,13 @@ pub fn World.chain(mut w: World, a: u32, from: V3, b: u32, to: V3, links: u32, w
 }
 /// The two ends of a joint in the world, for drawing it.
 pub fn World.ends(w: World, j: u64) -> (V3, V3) requires j < w.joints.len() {
-    let (a, b) = (w.place(w.joints[j].a), w.place(w.joints[j].b))
+    let (a, b) = (w.stand(w.joints[j].a), w.stand(w.joints[j].b))
     (a.at.add(a.turn.rot(w.joints[j].on_a)), b.at.add(b.turn.rot(w.joints[j].on_b)))
 }
 /// How far a hinge has turned from how it was made, radians, between minus and plus half a turn.
 pub fn World.angle(w: World, j: u64) -> f32 requires j < w.joints.len() {
-    let a = w.place(w.joints[j].a).turn
-    twist(w.place(w.joints[j].b).turn.after(a.after(w.joints[j].turn).back()), a.rot(w.joints[j].way))
+    let a = w.stand(w.joints[j].a).turn
+    twist(w.stand(w.joints[j].b).turn.after(a.after(w.joints[j].turn).back()), a.rot(w.joints[j].way))
 }
 
 priv fn cross_mass(ma: f32, ba: [f32; 6], ra: V3, mb: f32, bb: [f32; 6], rb: V3) -> [f32; 6] {

@@ -1,0 +1,380 @@
+/// Any shape without hollows, up to 32 corners, and how near two such shapes are.
+namespace bloodbox
+
+pub const CORNERS: u64 = 32
+/// A flat side: which way it looks, how far out it lies, and its corners in turn: count of them from `from` in Hull.ring.
+@derive(Copy)
+pub struct Side { pub out: V3, pub off: f32, pub from: u32, pub count: u32 }
+/// mid: where the middle of its weight was among the points it was made from; its own points are seen from there. half: a box round it reaches so far to each side.
+pub struct Hull { pub n: u32, pub points: [V3; 32], pub sides: [Side; 60], pub side_count: u32, pub ring: [u8; 180], pub edges: [[u8; 4]; 90], pub edge_count: u32, pub mid: V3, pub half: V3, pub volume: f32, pub turns: [f32; 6] }
+
+const NO_SIDE: Side = Side { out: V3 { x: 0.0, y: 0.0, z: 0.0 }, off: 0.0, from: 0, count: 0 }
+fn Hull.empty() -> Hull { Hull { n: 0, points: [v3(0.0, 0.0, 0.0); 32], sides: [NO_SIDE; 60], side_count: 0, ring: [0; 180], edges: [[0; 4]; 90], edge_count: 0, mid: v3(0.0, 0.0, 0.0), half: v3(0.0, 0.0, 0.0), volume: 0.0, turns: [0.0; 6] } }
+
+/// The tightest shape round these points, or .None if they lie in a plane or it would need more than 32 corners.
+pub fn Hull.round(all: [V3]) -> Option<Hull> {
+    let h = Hull.empty()
+    let (low, high) = (v3(1.0e9, 1.0e9, 1.0e9), v3(-1.0e9, -1.0e9, -1.0e9))
+    for p in all {
+        low = least_of(low, p)
+        high = most_of(high, p)
+    }
+    let near = std.f32.max(high.sub(low).size() * 1.0e-4, 1.0e-6)
+    // each point once
+    let pts: Vec<V3> = []
+    for p in all { for q in pts { if q.sub(p).size() < near * 4.0 { break } } else { pts.push(p) } }
+    let n = pts.len()
+    if n < 4 { return .None }
+    let number: Vec<u32> = Vec.filled(n, NONE)
+    let ring_at: u32 = 0
+    for i in 0..n { for j in i + 1..n { for k in j + 1..n {
+        let c = pts[j].sub(pts[i]).cross(pts[k].sub(pts[i]))
+        let l = c.size()
+        if l < near * near { continue }
+        let o = c.mul(1.0 / l)
+        let off = o.dot(pts[i])
+        let (above, below) = (false, false)
+        for p in pts {
+            let d = o.dot(p) - off
+            if d > near { above = true }
+            if d < 0.0 - near { below = true }
+            if above && below { break }
+        }
+        if above == below { continue }
+        if above {
+            o = o.mul(-1.0)
+            off = 0.0 - off
+        }
+        for s in 0..h.side_count.to_u64() { if h.sides[s].out.dot(o) > 0.999_9 && (h.sides[s].off - off).abs() < near * 2.0 { break } } else {
+            // all that lie in this plane, but for those inside or along a straight edge, round its middle
+            let flat: Vec<u64> = []
+            for q in 0..n { if (o.dot(pts[q]) - off).abs() <= near { flat.push(q) } }
+            let u = square_of(o)
+            let v = o.cross(u)
+            let order: Vec<u64> = []
+            // round it like a string: from the one farthest along u, always the one farthest to the right
+            let start = flat[0]
+            for q in flat { if pts[q].dot(u) > pts[start].dot(u) + near || ((pts[q].dot(u) - pts[start].dot(u)).abs() <= near && pts[q].dot(v) < pts[start].dot(v)) { start = q } }
+            let now = start
+            for _ in 0..flat.len() {
+                order.push(now)
+                let next = now
+                for q in flat {
+                    if q == now { continue }
+                    if next == now {
+                        next = q
+                        continue
+                    }
+                    let (a, b) = (pts[next].sub(pts[now]), pts[q].sub(pts[now]))
+                    let turn = a.cross(b).dot(o)
+                    let tiny = near * (a.size() + b.size())
+                    if turn < 0.0 - tiny || (turn.abs() <= tiny && b.size() > a.size()) { next = q }
+                }
+                now = next
+                if now == start { break }
+            }
+            if h.side_count >= 60 || ring_at.to_u64() + order.len() > 180 { return .None }
+            h.sides[h.side_count.to_u64()] = Side { out: o, off, from: ring_at, count: order.len().to_u32() }
+            h.side_count += 1
+            for q in order {
+                if number[q] == NONE {
+                    if h.n >= 32 { return .None }
+                    number[q] = h.n
+                    h.points[h.n.to_u64()] = pts[q]
+                    h.n += 1
+                }
+                h.ring[ring_at.to_u64()] = number[q].to_u8()
+                ring_at += 1
+            }
+        }
+    } } }
+    if h.side_count < 4 { return .None }
+    // each edge runs one way round one side and the other way round its neighbour
+    for s in 0..h.side_count.to_u64() {
+        let (from, count) = (h.sides[s].from.to_u64(), h.sides[s].count.to_u64())
+        for i in 0..count {
+            let (a, b) = (h.ring[from + i], h.ring[from + (i + 1) % count])
+            if a > b { continue }
+            for t in 0..h.side_count.to_u64() {
+                let (g, m) = (h.sides[t].from.to_u64(), h.sides[t].count.to_u64())
+                for j in 0..m { if h.ring[g + j] == b && h.ring[g + (j + 1) % m] == a && h.edge_count < 90 {
+                    h.edges[h.edge_count.to_u64()] = [a, b, s.to_u8(), t.to_u8()]
+                    h.edge_count += 1
+                } }
+            }
+        }
+    }
+    h.weigh()
+    .Some(h)
+}
+/// How much room it takes, where its middle is and how it takes to turning, from the pyramids between its middle and its sides.
+fn Hull.weigh(mut h: Hull) {
+    let (vol, mid) = (0.0f32, v3(0.0, 0.0, 0.0))
+    let o = h.points[0]
+    let c: [f32; 6] = [0.0; 6]
+    for pass in 0u64..2 {
+        for s in 0..h.side_count.to_u64() {
+            let (from, count) = (h.sides[s].from.to_u64(), h.sides[s].count.to_u64())
+            for i in 2..count {
+                let (x, y, z) = (h.points[h.ring[from].to_u64()].sub(o), h.points[h.ring[from + i - 1].to_u64()].sub(o), h.points[h.ring[from + i].to_u64()].sub(o))
+                let d = x.dot(y.cross(z))
+                if pass == 0 {
+                    vol += d / 6.0
+                    mid = mid.add(x.add(y).add(z).mul(d / 24.0))
+                } else {
+                    let e = x.add(y).add(z)
+                    let k = d / 120.0
+                    c[0] += k * (x.x * x.x + y.x * y.x + z.x * z.x + e.x * e.x)
+                    c[1] += k * (x.y * x.y + y.y * y.y + z.y * z.y + e.y * e.y)
+                    c[2] += k * (x.z * x.z + y.z * y.z + z.z * z.z + e.z * e.z)
+                    c[3] += k * (x.x * x.y + y.x * y.y + z.x * z.y + e.x * e.y)
+                    c[4] += k * (x.x * x.z + y.x * y.z + z.x * z.z + e.x * e.z)
+                    c[5] += k * (x.y * x.z + y.y * y.z + z.y * z.z + e.y * e.z)
+                }
+            }
+        }
+        if pass == 0 {
+            let m = o.add(mid.mul(1.0 / vol))
+            h.mid = m
+            h.volume = vol
+            for i in 0..h.n.to_u64() {
+                h.points[i] = h.points[i].sub(m)
+                let p = h.points[i]
+                h.half = most_of(h.half, v3(p.x.abs(), p.y.abs(), p.z.abs()))
+            }
+            for s in 0..h.side_count.to_u64() { h.sides[s].off -= h.sides[s].out.dot(m) }
+            o = v3(0.0, 0.0, 0.0)
+        }
+    }
+    // for a weight of 1
+    let k = 1.0 / vol
+    h.turns = [(c[1] + c[2]) * k, (c[0] + c[2]) * k, (c[0] + c[1]) * k, 0.0 - c[3] * k, 0.0 - c[4] * k, 0.0 - c[5] * k]
+}
+@inline
+pub fn least_of(a: V3, b: V3) -> V3 { v3(std.f32.min(a.x, b.x), std.f32.min(a.y, b.y), std.f32.min(a.z, b.z)) }
+@inline
+pub fn most_of(a: V3, b: V3) -> V3 { v3(std.f32.max(a.x, b.x), std.f32.max(a.y, b.y), std.f32.max(a.z, b.z)) }
+
+const BOX_RING: [u8; 24] = [1, 3, 7, 5, 0, 4, 6, 2, 2, 6, 7, 3, 0, 1, 5, 4, 4, 5, 7, 6, 0, 2, 3, 1]
+const BOX_EDGES: [[u8; 4]; 12] = [[0, 1, 3, 5], [2, 3, 5, 2], [4, 5, 4, 3], [6, 7, 2, 4], [0, 2, 5, 1], [1, 3, 0, 5], [4, 6, 1, 4], [5, 7, 4, 0], [0, 4, 1, 3], [1, 5, 3, 0], [2, 6, 2, 1], [3, 7, 0, 2]]
+/// A box as such a shape. Its corner i has x if bit 0 is set, y if bit 1, z if bit 2.
+pub fn Hull.block(half: V3) -> Hull {
+    let h = Hull.empty()
+    h.n = 8
+    for i in 0u64..8 { h.points[i] = v3(if i & 1 != 0 { half.x } else { 0.0 - half.x }, if i & 2 != 0 { half.y } else { 0.0 - half.y }, if i & 4 != 0 { half.z } else { 0.0 - half.z }) }
+    let out = [v3(1.0, 0.0, 0.0), v3(-1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, -1.0, 0.0), v3(0.0, 0.0, 1.0), v3(0.0, 0.0, -1.0)]
+    let off = [half.x, half.x, half.y, half.y, half.z, half.z]
+    for s in 0u64..6 { h.sides[s] = Side { out: out[s], off: off[s], from: (s * 4).to_u32(), count: 4 } }
+    for i in 0u64..24 { h.ring[i] = BOX_RING[i] }
+    for i in 0u64..12 { h.edges[i] = BOX_EDGES[i] }
+    h.side_count = 6
+    h.edge_count = 12
+    h.half = half
+    h
+}
+/// A triangle: side 0 is the one it is seen from with its corners running to the left, side 1 its back.
+pub fn Hull.slip(a: V3, b: V3, c: V3) -> Hull {
+    let h = Hull.empty()
+    h.n = 3
+    h.points[0] = a
+    h.points[1] = b
+    h.points[2] = c
+    let o = b.sub(a).cross(c.sub(a)).unit()
+    h.sides[0] = Side { out: o, off: o.dot(a), from: 0, count: 3 }
+    h.sides[1] = Side { out: o.mul(-1.0), off: 0.0 - o.dot(a), from: 3, count: 3 }
+    h.side_count = 2
+    for (i, k) in [(0u64, 0u8), (1, 1), (2, 2), (3, 2), (4, 1), (5, 0)] { h.ring[i] = k }
+    h.edges[0] = [0, 1, 0, 1]
+    h.edges[1] = [1, 2, 0, 1]
+    h.edges[2] = [2, 0, 0, 1]
+    h.edge_count = 3
+    h
+}
+
+/// Where a line goes into it.
+pub fn Hull.meets(h: Hull, from: V3, way: V3, far: f32) -> Option<(f32, V3)> {
+    let (into, out, side) = (0.0f32, far, 99u64)
+    for s in 0..h.side_count.to_u64() {
+        let (d, k) = (way.dot(h.sides[s].out), h.sides[s].off - from.dot(h.sides[s].out))
+        if d.abs() < 1.0e-9 {
+            if k < 0.0 { return .None }
+            continue
+        }
+        let t = k / d
+        if d < 0.0 { if t > into {
+            into = t
+            side = s
+        } } else { out = std.f32.min(out, t) }
+    }
+    if into <= out && side < 99 { .Some((into, h.sides[side].out)) } else { .None }
+}
+
+/// Corners without the roundness round them: one for a ball, two for a rod.
+pub struct Core { pub n: u64, pub p: [V3; 32], pub r: f32 }
+pub fn Core.of(form: Form, half: V3, hull: Option<Hull>, at: Pose) -> Core {
+    let none = v3(0.0, 0.0, 0.0)
+    let c = Core { n: 1, p: [none; 32], r: 0.0 }
+    match form {
+        .Ball => {
+            c.p[0] = at.at
+            c.r = half.x
+        }
+        .Rod => {
+            let d = at.turn.rot(v3(0.0, half.y, 0.0))
+            c.n = 2
+            c.p[0] = at.at.sub(d)
+            c.p[1] = at.at.add(d)
+            c.r = half.x
+        }
+        .Box => {
+            c.n = 8
+            let (x, y, z) = (at.turn.rot(v3(half.x, 0.0, 0.0)), at.turn.rot(v3(0.0, half.y, 0.0)), at.turn.rot(v3(0.0, 0.0, half.z)))
+            for i in 0u64..8 { c.p[i] = at.at.add(x.mul(if i & 1 != 0 { 1.0 } else { -1.0 })).add(y.mul(if i & 2 != 0 { 1.0 } else { -1.0 })).add(z.mul(if i & 4 != 0 { 1.0 } else { -1.0 })) }
+        }
+        _ => { if hull is .Some(h) {
+            c.n = h.n.to_u64()
+            for i in 0..c.n { c.p[i] = at.at.add(at.turn.rot(h.points[i])) }
+        } }
+    }
+    c
+}
+@inline
+fn Core.farthest(c: Core, way: V3) -> u64 {
+    let (best, at) = (c.p[0].dot(way), 0u64)
+    for i in 1..c.n {
+        let d = c.p[i].dot(way)
+        if d > best {
+            best = d
+            at = i
+        }
+    }
+    at
+}
+/// How near two cores are, and where on each: 0 apart if one reaches into the other. After Gilbert, Johnson and Keerthi (1988).
+pub struct Near { pub far: f32, pub a: V3, pub b: V3 }
+pub fn Core.near(a: Core, b: Core) -> Near {
+    // corners of the difference, which of a and b each came from, and how much each counts
+    let (w, ia, ib, share) = ([v3(0.0, 0.0, 0.0); 4], [0u64; 4], [0u64; 4], [1.0f32, 0.0, 0.0, 0.0])
+    let n: u64 = 1
+    w[0] = a.p[0].sub(b.p[0])
+    let v = w[0]
+    let last: f32 = 1.0e30
+    for _ in 0u64..24 {
+        let d2 = v.dot(v)
+        if d2 < 1.0e-12 || d2 >= last { break }
+        last = d2
+        let (i, j) = (a.farthest(v.mul(-1.0)), b.farthest(v))
+        let p = a.p[i].sub(b.p[j])
+        // no nearer that way
+        if d2 - v.dot(p) <= d2 * 1.0e-5 { break }
+        let again = false
+        for k in 0..n { if ia[k] == i && ib[k] == j { again = true } }
+        if again { break }
+        w[n] = p
+        ia[n] = i
+        ib[n] = j
+        n += 1
+        // the nearest place of what has been found so far
+        let (bary, mask, best) = ([0.0f32; 4], 0u64, 1.0e30f32)
+        for m in 1u64..(1u64 << n) {
+            if m & (1u64 << (n - 1)) == 0 { continue }
+            if nearest_in(w, m) is .Some(c) {
+                let q = v3(0.0, 0.0, 0.0)
+                for k in 0..n { q = q.add(w[k].mul(c[k])) }
+                if q.dot(q) < best {
+                    best = q.dot(q)
+                    bary = c
+                    mask = m
+                }
+            }
+        }
+        if mask == 0 { break }
+        let k: u64 = 0
+        v = v3(0.0, 0.0, 0.0)
+        for q in 0..n {
+            if mask & (1u64 << q) == 0 { continue }
+            w[k] = w[q]
+            ia[k] = ia[q]
+            ib[k] = ib[q]
+            share[k] = bary[q]
+            v = v.add(w[q].mul(bary[q]))
+            k += 1
+        }
+        n = k
+        if n == 4 {
+            v = v3(0.0, 0.0, 0.0)
+            break
+        }
+    }
+    let (pa, pb) = (v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0))
+    for k in 0..n {
+        pa = pa.add(a.p[ia[k]].mul(share[k]))
+        pb = pb.add(b.p[ib[k]].mul(share[k]))
+    }
+    Near { far: v.size(), a: pa, b: pb }
+}
+/// The place nearest to nothing in the plane, line or point through the corners in m, if it lies between them: how much each counts.
+fn nearest_in(w: [V3; 4], m: u64) -> Option<[f32; 4]> {
+    let (at, k) = ([0u64; 4], 0u64)
+    for i in 0u64..4 { if m & (1u64 << i) != 0 {
+        at[k] = i
+        k += 1
+    } }
+    let out: [f32; 4] = [0.0; 4]
+    let a = w[at[0]]
+    if k == 1 {
+        out[at[0]] = 1.0
+        return .Some(out)
+    }
+    let e = w[at[1]].sub(a)
+    if k == 2 {
+        let l = e.dot(e)
+        if l < 1.0e-14 { return .None }
+        let t = 0.0 - a.dot(e) / l
+        if t <= 0.0 || t >= 1.0 { return .None }
+        out[at[0]] = 1.0 - t
+        out[at[1]] = t
+        return .Some(out)
+    }
+    let f = w[at[2]].sub(a)
+    if k == 3 {
+        let n = e.cross(f)
+        let l = n.dot(n)
+        if l < 1.0e-18 { return .None }
+        let (s, t) = (0.0 - a.cross(f).dot(n) / l, 0.0 - e.cross(a).dot(n) / l)
+        if s <= 0.0 || t <= 0.0 || s + t >= 1.0 { return .None }
+        out[at[0]] = 1.0 - s - t
+        out[at[1]] = s
+        out[at[2]] = t
+        return .Some(out)
+    }
+    let g = w[at[3]].sub(a)
+    let d = e.dot(f.cross(g))
+    if d.abs() < 1.0e-15 { return .None }
+    let o = a.mul(-1.0)
+    let (r, s, t) = (o.dot(f.cross(g)) / d, e.dot(o.cross(g)) / d, e.dot(f.cross(o)) / d)
+    if r < 0.0 || s < 0.0 || t < 0.0 || r + s + t > 1.0 { return .None }
+    out[at[0]] = 1.0 - r - s - t
+    out[at[1]] = r
+    out[at[2]] = s
+    out[at[3]] = t
+    .Some(out)
+}
+/// How far along `go` a can move before it touches b: from 0 to 1, where on b and which way its surface looks. Nothing if it does not meet it, or moves away from it.
+pub fn Core.cast(a: Core, b: Core, go: V3) -> Option<(f32, V3, V3)> {
+    let t: f32 = 0.0
+    let r = a.r + b.r
+    let c = a.clone()
+    for _ in 0u64..32 {
+        for i in 0..a.n { c.p[i] = a.p[i].add(go.mul(t)) }
+        let d = c.near(b)
+        if d.far < 1.0e-5 { return if t == 0.0 { .Some((0.0, d.b, go.mul(-1.0 / std.f32.max(go.size(), 1.0e-9)))) } else { .None } }
+        let n = d.a.sub(d.b).mul(1.0 / d.far)
+        let pace = 0.0 - go.dot(n)
+        if d.far - r < 0.001 { return if pace > 0.0 { .Some((t, d.b.add(n.mul(b.r)), n)) } else { .None } }
+        if pace <= 1.0e-9 { return .None }
+        t += (d.far - r - 0.000_5) / pace
+        if t > 1.0 { return .None }
+    }
+    .None
+}

@@ -1,0 +1,23 @@
+namespace bloodbox
+
+test "a shape round a cube of points is a cube" {
+    let pts: Vec<V3> = []
+    for x in 0u64..3 { for y in 0u64..3 { for z in 0u64..3 { pts.push(v3(x.to_f32() + 4.0, y.to_f32(), z.to_f32())) } } }
+    let h = Hull.round(pts)
+    assert h is .Some(c) && c.n == 8 && c.side_count == 6 && c.edge_count == 12 && (c.volume - 8.0).abs() < 0.001 && c.mid.sub(v3(5.0, 1.0, 1.0)).size() < 0.001 && (c.turns[0] - 0.666_67).abs() < 0.001 && c.turns[3].abs() < 0.001
+    assert Hull.round([v3(0.0, 0.0, 0.0), v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(1.0, 1.0, 0.0)]) is .None
+}
+
+test "how near two shapes are, and how far one can go" {
+    let o = Pose { turn: NO_TURN, at: v3(0.0, 0.0, 0.0) }
+    let a = Core.of(.Box, v3(0.5, 0.5, 0.5), .None, o)
+    let b = Core.of(.Box, v3(0.5, 0.5, 0.5), .None, Pose { turn: about(v3(0.0, 0.0, 1.0), 0.785_398), at: v3(3.0, 0.2, 0.0) })
+    let d = a.near(b)
+    assert (d.far - (2.5 - 0.707_107)).abs() < 0.001 && (d.a.x - 0.5).abs() < 0.001
+    let ball = Core.of(.Ball, v3(0.25, 0.0, 0.0), .None, Pose { turn: NO_TURN, at: v3(0.0, 10.0, 0.1) })
+    let hit = ball.cast(a, v3(0.0, -20.0, 0.0))
+    assert hit is .Some(h) && (h.0 - 9.25 / 20.0).abs() < 0.001 && h.2.y > 0.999
+    assert ball.cast(a, v3(0.0, 20.0, 0.0)) is .None && ball.cast(a, v3(4.0, -20.0, 0.0)) is .None
+    let inside = Core.of(.Rod, v3(0.1, 0.2, 0.1), .None, o)
+    assert inside.near(a).far < 0.001
+}

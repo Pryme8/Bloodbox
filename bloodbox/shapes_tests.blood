@@ -1,0 +1,97 @@
+namespace bloodbox
+
+fn drum(sides: u64, wide: f32, half: f32) -> Hull {
+    let pts: Vec<V3> = []
+    for i in 0..sides {
+        let (s, c) = std.f32.sin_cos(std.f32.TAU * i.to_f32() / sides.to_f32())
+        pts.push(v3(c * wide, half, s * wide))
+        pts.push(v3(c * wide, 0.0 - half, s * wide))
+    }
+    Hull.round(pts) ?? Hull.block(v3(1.0, 1.0, 1.0))
+}
+fn plain(n: u64, step: f32, high: |f32, f32| -> f32) -> Mesh {
+    let h: Vec<f32> = []
+    let o = (n - 1).to_f32() * step * -0.5
+    for j in 0..n { for i in 0..n { h.push(high(o + i.to_f32() * step, o + j.to_f32() * step)) } }
+    Mesh.hills(o, o, step, n, h)
+}
+
+test "drums stand on each other, on a box and on triangles" {
+    for on_mesh in [false, true] {
+        let w = World.new()
+        if on_mesh { let _ = w.ground(plain(9, 1.0, |_x, _z| 0.0), 0.6) } else { let _ = w.add(Solid.fixed(v3(0.0, -1.0, 0.0), .Box, v3(50.0, 1.0, 50.0))) }
+        let d = w.hull(drum(12, 0.5, 0.4))
+        let all: Vec<u32> = []
+        for i in 0u64..5 { all.push(w.add(Solid { shape: d, ..Solid.loose(v3(0.1, 0.45 + 0.85 * i.to_f32(), 0.2), .Hull, v3(1.0, 1.0, 1.0), 20.0) })) }
+        let crate = w.add(Solid.loose(v3(0.1, 4.8, 0.2), .Box, v3(0.4, 0.4, 0.4), 20.0))
+        for _ in 0u64..240 { w.step(1.0 / 60.0) }
+        for i in 0u64..5 {
+            let p = w.place(all[i]).at
+            assert (p.y - 0.4 - 0.8 * i.to_f32()).abs() < 0.05 && v3(p.x - 0.1, 0.0, p.z - 0.2).size() < 0.05 && w.asleep(all[i])
+        }
+        assert (w.place(crate).at.y - 4.4).abs() < 0.05
+    }
+}
+
+test "nothing stumbles over the seams of a flat floor" {
+    for (form, half, height) in [(Form.Box, v3(0.3, 0.2, 0.4), 0.2f32), (Form.Ball, v3(0.3, 0.3, 0.3), 0.3), (Form.Rod, v3(0.2, 0.4, 0.2), 0.2)] {
+        let w = World.new()
+        let _ = w.ground(plain(33, 1.0, |_x, _z| 0.0), 0.0)
+        let turn = if form == .Rod { about(v3(1.0, 0.0, 0.0), 1.5708) } else { yaw(0.4) }
+        let b = w.add(Solid { turn, grip: 0.0, ..Solid.loose(v3(-12.0, height, -9.0), form, half, 10.0) })
+        for _ in 0u64..30 { w.step(1.0 / 60.0) }
+        w.set_speed(b, v3(8.0, 0.0, 5.0), v3(0.0, 0.0, 0.0))
+        for _ in 0u64..150 {
+            w.step(1.0 / 60.0)
+            assert (w.place(b).at.y - height).abs() < 0.02 && w.speed(b).sub(v3(8.0, 0.0, 5.0)).size() < 0.05
+        }
+    }
+}
+
+test "a heap comes to rest on hills, and nothing falls through" {
+    let w = World.new()
+    let _ = w.ground(plain(33, 1.0, |x, z| std.f32.sin(x * 0.5) * std.f32.cos(z * 0.4) * 1.5 + (x * x + z * z) * 0.01), 0.8)
+    let d = w.hull(drum(7, 0.4, 0.3))
+    for i in 0u64..120 {
+        let p = v3((i % 5).to_f32() * 1.1 - 2.5, 4.0 + (i / 25).to_f32() * 1.2, ((i / 5) % 5).to_f32() * 1.1 - 2.5)
+        let form = [Form.Box, Form.Ball, Form.Rod, Form.Hull][i % 4]
+        let _ = w.add(Solid { shape: d, grip: 0.8, ..Solid.loose(p, form, v3(0.35, 0.35, 0.35), 10.0) })
+    }
+    for _ in 0u64..600 { w.step(1.0 / 60.0) }
+    let low: f32 = 9.0
+    for b in 2u32..122 {
+        let p = w.place(b).at
+        low = std.f32.min(low, p.y - (std.f32.sin(p.x * 0.5) * std.f32.cos(p.z * 0.4) * 1.5 + (p.x * p.x + p.z * p.z) * 0.01))
+    }
+    assert low > 0.0
+}
+
+test "a bullet does not pass through a thin wall" {
+    for speed in [60.0f32, 200.0, 390.0] {
+        let w = World.new()
+        let _ = w.add(Solid.fixed(v3(0.0, 0.0, 0.0), .Box, v3(0.02, 3.0, 3.0)))
+        let b = w.add(Solid { fall: 0.0, ..Solid.loose(v3(-7.3, 0.1, 0.2), .Ball, v3(0.03, 0.03, 0.03), 0.02) })
+        w.set_speed(b, v3(speed, 0.0, 0.0), v3(0.0, 0.0, 0.0))
+        for _ in 0u64..30 { w.step(1.0 / 60.0) }
+        assert w.place(b).at.x < 0.0 && w.place(b).at.x > -0.5
+    }
+}
+
+test "a body of several shapes has its weight where they have theirs" {
+    let w = World.new()
+    let b = w.add(Solid.loose(v3(0.0, 5.0, 0.0), .Ball, v3(0.3, 0.3, 0.3), 30.0))
+    let _ = w.part(b, Solid.loose(v3(0.0, 0.0, 0.0), .Ball, v3(0.3, 0.3, 0.3), 10.0), v3(2.0, 0.0, 0.0), NO_TURN)
+    // hung at the middle of its weight it does not tip
+    let _ = w.ball(0, b, v3(0.5, 5.0, 0.0), 4.0)
+    for _ in 0u64..120 { w.step(1.0 / 60.0) }
+    assert w.place(b).at.sub(v3(0.0, 5.0, 0.0)).size() < 0.01
+    // a hammer falls head down
+    let w = World.new()
+    let _ = w.add(Solid.fixed(v3(0.0, -1.0, 0.0), .Box, v3(50.0, 1.0, 50.0)))
+    let hull = w.hull(Hull.round([v3(3.0, 0.0, 0.0), v3(4.0, 0.0, 0.0), v3(3.0, 1.0, 0.0), v3(3.0, 0.0, 1.0)]) ?? Hull.block(v3(1.0, 1.0, 1.0)))
+    let c = w.add(Solid { shape: hull, ..Solid.loose(v3(0.0, 0.5, 0.0), .Hull, v3(1.0, 1.0, 1.0), 5.0) })
+    for _ in 0u64..180 { w.step(1.0 / 60.0) }
+    // lies on the side it had below, where it was made, three metres beside its own place
+    assert w.place(c).at.size() < 0.05 && w.asleep(c)
+    assert w.first(v3(3.2, 5.0, 0.2), v3(0.0, -1.0, 0.0), 9.0, 1) is .Some(m) && m.body == c && (m.far - 4.4).abs() < 0.05
+}
