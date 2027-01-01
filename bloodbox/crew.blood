@@ -109,7 +109,8 @@ pub fn World.step_on(mut w: World, dt: f32, workers: u64) needs { std.tasks.Task
     let heard = std.mem.replace(mut w.heard, Heard.new())
     let touches = std.mem.take(mut w.touches)
     heard.ready(touches.len())
-    let part = piece(touches.len(), many)
+    // in small lots: some have far more to do than others
+    let part = std.num.min(piece(touches.len(), many), 256)
     std.tasks.par_for_chunks_mut(mut touches, part, |k, mut c| { for i in 0..c.len() { if c[i].slot != NONE { c[i].feel((k * part + i).to_u32(), w, heard, dt) } } })
     w.touches = move touches
     w.listen(heard)
