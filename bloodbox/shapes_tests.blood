@@ -95,3 +95,23 @@ test "a body of several shapes has its weight where they have theirs" {
     assert w.place(c).at.size() < 0.05 && w.asleep(c)
     assert w.first(v3(3.2, 5.0, 0.2), v3(0.0, -1.0, 0.0), 9.0, 1) is .Some(m) && m.body == c && (m.far - 4.4).abs() < 0.05
 }
+
+test "a shot from near by stops at ground, at a wall and at what flies towards it" {
+    for speed in [100.0f32, 390.0] {
+        for what in 0u64..3 { for off in 0u64..5 {
+            let w = World.new()
+            w.pull = v3(0.0, 0.0, 0.0)
+            let to = if what == 0 {
+                let k = w.mesh(plain(9, 1.0, |_x, _z| 0.0))
+                w.add(Solid { shape: k, turn: about(v3(0.0, 0.0, 1.0), 1.5708), ..Solid.fixed(v3(0.0, 0.0, 0.0), .Mesh, v3(1.0, 1.0, 1.0)) })
+            } else if what == 1 { w.add(Solid.fixed(v3(0.0, 0.0, 0.0), .Box, v3(0.01, 3.0, 3.0))) } else { w.add(Solid.loose(v3(3.0, 0.0, 0.0), .Box, v3(0.05, 1.0, 1.0), 50.0)) }
+            let _ = to
+            for _ in 0u64..3 { w.step(1.0 / 60.0) }
+            if what == 2 { w.set_speed(to, v3(-60.0, 0.0, 0.0), v3(0.0, 0.0, 0.0)) }
+            let b = w.add(Solid.loose(v3(-1.0 - 0.37 * off.to_f32(), 0.13, 0.21), .Ball, v3(0.03, 0.03, 0.03), 0.02))
+            w.set_speed(b, v3(speed, 0.0, 0.0), v3(0.0, 0.0, 0.0))
+            for _ in 0u64..20 { w.step(1.0 / 60.0) }
+            assert w.place(b).at.x < w.place(to).at.x
+        } }
+    }
+}

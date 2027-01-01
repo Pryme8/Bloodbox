@@ -76,7 +76,7 @@ pub struct Blow { pub a: u32, pub b: u32, pub at: V3, pub speed: f32 }
 pub struct World {
     pub pull: V3, pub steps: u32, pub loud: f32, pub blows: Vec<Blow>, pub met: Vec<[u32; 2]>, pub left: Vec<[u32; 2]>, pub mass: Vec<Mass>, pub flux: Vec<Flux>, pub parts: Vec<Part>, pub touches: Vec<Touch>, pub awake: Vec<u32>, pub active: Vec<u32>
     pub joints: Vec<Tether>, pub groups: Vec<Nap>, pub count: u32, pub sleeps: bool, pub clock: [u64; 8]
-    priv free_body: Vec<u32>, priv free_part: Vec<u32>, priv free_touch: Vec<u32>, priv free_nap: Vec<u32>, priv pairs: PairSet, priv bound: PairSet, priv still: Hedge, priv moving: Hedge, priv stirred: Vec<u32>
+    priv free_body: Vec<u32>, priv free_part: Vec<u32>, priv free_touch: Vec<u32>, priv free_nap: Vec<u32>, priv pairs: PairSet, priv bound: PairSet, priv still: Hedge, priv moving: Hedge, priv stirred: Vec<u32>, pub hasty: Vec<u32>
     priv colours: Vec<Vec<u32>>, priv used: Vec<u32>, priv crews: Vec<Crew>, priv heard: Heard, pub ties: bool, pub strains: Vec<Strain>, priv knots: Vec<Vec<u32>>, pub tears: bool, pub echoes: Vec<Echo>, pub hulls: Vec<Hull>, pub meshes: Vec<Mesh>, priv roots: Vec<u32>, pub springs: Vec<(u32, u32, f32)>
 }
 /// A group at rest: what wakes together.
@@ -91,7 +91,7 @@ const LAST_COLOUR: u64 = 27
 pub fn World.new() -> World {
     let w = World {
         pull: v3(0.0, -9.81, 0.0), steps: 4, loud: 1.0, blows: [], met: [], left: [], mass: [], flux: [], parts: [], touches: [], awake: [], active: [], joints: [], groups: [], count: 0, sleeps: true, clock: [0; 8]
-        free_body: [], free_part: [], free_touch: [], free_nap: [], pairs: PairSet.new(), bound: PairSet.new(), still: Hedge.new(), moving: Hedge.new(), stirred: []
+        free_body: [], free_part: [], free_touch: [], free_nap: [], pairs: PairSet.new(), bound: PairSet.new(), still: Hedge.new(), moving: Hedge.new(), stirred: [], hasty: []
         colours: [], used: [], crews: [], heard: Heard.new(), ties: false, strains: [], knots: [], tears: true, echoes: [], hulls: [], meshes: [], roots: [], springs: []
     }
     for _ in 0..COLOURS { w.colours.push([]) }
@@ -283,6 +283,7 @@ pub fn World.spin(w: World, b: u32) -> V3 requires b.to_u64() < w.mass.len() { w
 pub fn World.set_speed(mut w: World, b: u32, speed: V3, spin: V3) requires b.to_u64() < w.mass.len() && b > 0 {
     w.wake(b)
     w.flux[b.to_u64()].begin(speed, spin)
+    w.hasty.push(b)
 }
 /// A blow at a place in the world, kilogram metres a second.
 pub fn World.strike(mut w: World, b: u32, at: V3, blow: V3) requires b.to_u64() < w.mass.len() && b > 0 {
@@ -331,6 +332,7 @@ pub fn World.carry(mut w: World, b: u32, at: V3, turn: Turn, dt: f32) requires b
         }
     }
     w.flux[i].begin(v, s)
+    w.hasty.push(b)
     if v.dot(v) + s.dot(s) > 1.0e-8 { w.rouse(i) }
 }
 
@@ -400,6 +402,11 @@ fn Mass.strayed(m: Mass, w: World, speed: V3, dt: f32) -> bool {
         k = w.parts[q].next
     }
     false
+}
+/// What was given a speed since the last step looks as far ahead as it will go, or it would be through a wall before it was seen to come near.
+pub fn World.look_ahead(mut w: World, dt: f32) {
+    if w.hasty.len() == 0 { return }
+    for b in std.mem.take(mut w.hasty) { if w.mass[b.to_u64()].alive { w.follow(b.to_u64(), dt) } }
 }
 fn World.follow(mut w: World, i: u64, dt: f32) {
     if !w.mass[i].strayed(w, w.flux[i].speed(), dt) { return }

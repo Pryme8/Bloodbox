@@ -19,7 +19,7 @@ What Box3D (commit 804557e) does, and how much of it is here. Names differ: Bloo
 | Contacts kept while little moves | yes | |
 | Worker threads | yes | `World.step_on`; the same numbers on any count |
 | Islands and sleeping | yes | |
-| Continuous collision | in part | contacts are made ready ahead of time; no sweep for bullets against things that turn fast |
+| Continuous collision, bullets | in part | contacts are made ready as far ahead as a thing will go in a step, tested to 390 m/s; what only turns fast is not swept |
 | Filters | yes | `layer`, `meets`, `kin` |
 | Sensors, begin and end events | yes | `sense`, `tells`, `World.met`, `World.left` |
 | Hit events | yes | `World.blows` |
