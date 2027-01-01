@@ -454,7 +454,7 @@ pub fn Meeting.hulls(mut m: Meeting, a: Hull, b: Hull, p: Pose, reach: f32, bare
 /// Whether a push along n off this triangle is straight off it, or off an edge that stands out.
 priv fn Hull.may_push(a: Hull, n: V3, bare: u8) -> bool {
     let o = a.sides[0].out
-    if n.dot(o) > 0.999 { return true }
+    if n.dot(o) > 0.999_99 { return true }
     for e in 0u64..3 {
         let (x, y) = (a.points[a.edges[e][0].to_u64()], a.points[a.edges[e][1].to_u64()])
         let side = y.sub(x).cross(o).unit()
@@ -542,7 +542,7 @@ pub fn Meeting.round_on(mut m: Meeting, a: Hull, core: Core, mid: V3, reach: f32
         }
     }
     let flat = deep || best > 0.98 || (slip && !a.may_push(n, bare))
-    if !flat || (core.n == 1 && !deep && best > 0.999) {
+    if !flat || (core.n == 1 && !deep && best > 0.999_99) {
         m.out = n
         m.add(d.a, d.b.sub(n.mul(core.r)), d.far - core.r, 1)
         return
