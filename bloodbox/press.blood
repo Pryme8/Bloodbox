@@ -29,7 +29,7 @@ priv fn Eight.turned(a: Eight, q: Eight, w: simd<f32, 8>) -> Eight {
 priv struct Doing { v: Eight, w: Eight, at: Eight, q: Eight, qw: simd<f32, 8> }
 pub struct PressSpot { ra: Eight, rb: Eight, gap: simd<f32, 8>, mass: simd<f32, 8>, push: simd<f32, 8>, lever: simd<f32, 8> }
 /// Eight contacts. who: their numbers, NONE for a place that is left over.
-pub struct Press { who: [u32; 8], a: [u32; 8], b: [u32; 8], count: u32, n: Eight, t: Eight, u: Eight, ma: simd<f32, 8>, mb: simd<f32, 8>, ia: [simd<f32, 8>; 6], ib: [simd<f32, 8>; 6], grip: simd<f32, 8>, rate: simd<f32, 8>, scale: simd<f32, 8>, ease: simd<f32, 8>, spots: [PressSpot; 4], ca: Eight, cb: Eight, rub: [simd<f32, 8>; 2], rub_mass: [simd<f32, 8>; 3], twist: simd<f32, 8>, twist_mass: simd<f32, 8> }
+pub struct Press { extra: bool, belt: [simd<f32, 8>; 2], roll: simd<f32, 8>, rolled: Eight, roll_mass: simd<f32, 8>, who: [u32; 8], a: [u32; 8], b: [u32; 8], count: u32, n: Eight, t: Eight, u: Eight, ma: simd<f32, 8>, mb: simd<f32, 8>, ia: [simd<f32, 8>; 6], ib: [simd<f32, 8>; 6], grip: simd<f32, 8>, rate: simd<f32, 8>, scale: simd<f32, 8>, ease: simd<f32, 8>, spots: [PressSpot; 4], ca: Eight, cb: Eight, rub: [simd<f32, 8>; 2], rub_mass: [simd<f32, 8>; 3], twist: simd<f32, 8>, twist_mass: simd<f32, 8> }
 
 /// How a contact gives: how fast it is pushed out, how much of the push is new, how much of the old is let go.
 pub fn softness(hertz: f32, damp: f32, h: f32) -> [f32; 3] {
@@ -51,7 +51,7 @@ pub fn World.colour(mut w: World) {
     for _ in 0..w.mass.len() { w.used.push(0) }
     for n in 0..w.active.len() {
         let t = w.active[n].to_u64()
-        if w.touches[t].n == 0 { continue }
+        if w.touches[t].n == 0 || w.touches[t].sense { continue }
         let (a, b) = (w.touches[t].a.to_u64(), w.touches[t].b.to_u64())
         if !w.touches[t].met || w.touches[t].spring > 0.0 { w.greet(t, w.mass[a].turn.rot(w.touches[t].out)) }
         let (fa, fb) = (w.mass[a].light > 0.0, w.mass[b].light > 0.0)
@@ -68,7 +68,7 @@ pub fn World.colour(mut w: World) {
 }
 
 /// Lanes of one number, filled one by one before they are made eight.
-priv struct Loom { v: [[f32; 8]; 68] }
+priv struct Loom { v: [[f32; 8]; 72] }
 @inline(always)
 priv fn Loom.way(mut l: Loom, at: u64, k: u64, p: V3) {
     l.v[at][k] = p.x
@@ -106,9 +106,10 @@ priv fn Eight.square(n: Eight) -> Eight {
 
 /// Up to eight contacts of colour c, side by side.
 pub fn World.pack(w: World, c: u64, from: u64, count: u64, soft: [f32; 3], firm: [f32; 3]) -> Press {
-    let l = Loom { v: [[0.0; 8]; 68] }
+    let l = Loom { v: [[0.0; 8]; 72] }
     let (who, ia, ib) = ([NONE; 8], [0u32; 8], [0u32; 8])
     let most: u32 = 0
+    let extra = false
     for k in 0..count {
         let id = w.colours[c][from + k]
         let t = id.to_u64()
@@ -121,6 +122,12 @@ pub fn World.pack(w: World, c: u64, from: u64, count: u64, soft: [f32; 3], firm:
         l.way(22, k, w.mass[b].at.sub(w.mass[a].at))
         l.way(25, k, w.touches[t].out)
         l.v[28][k] = w.touches[t].grip
+        if w.touches[t].extra {
+            extra = true
+            let (sa, sb) = (w.touches[t].sa.to_u64(), w.touches[t].sb.to_u64())
+            l.way(68, k, w.mass[b].turn.rot(w.parts[sb].turn.rot(w.parts[sb].belt)).sub(w.mass[a].turn.rot(w.parts[sa].turn.rot(w.parts[sa].belt))))
+            l.v[71][k] = std.f32.max(w.parts[sa].roll, w.parts[sb].roll)
+        }
         let s = if w.mass[a].light == 0.0 || w.mass[b].light == 0.0 { firm } else { soft }
         l.v[29][k] = s[0]
         l.v[30][k] = s[1]
@@ -172,8 +179,9 @@ pub fn World.pack(w: World, c: u64, from: u64, count: u64, soft: [f32; 3], firm:
     let k22 = ma.add(mb).add(heavy(ba, ya).dot(ya)).add(heavy(bb, yb).dot(yb))
     let det = one.div(k11.mul(k22).sub(k12.mul(k12)).add(tiny))
     let rub = l.three(32)
+    let belt = l.three(68)
     Press {
-        who, a: ia, b: ib, count: most, n, t, u, ma, mb, ia: ba, ib: bb, grip: l.one(28), rate: l.one(29), scale: l.one(30), ease: l.one(31), spots, ca, cb, rub: [rub.dot(t), rub.dot(u)], rub_mass: [k22.mul(det), k12.mul(det).neg(), k11.mul(det)]
+        extra, belt: [belt.dot(t), belt.dot(u)], roll: l.one(71), rolled: none, roll_mass: std.simd.f32x8.splat(3.0).div(ba[0].add(ba[1]).add(ba[2]).add(bb[0]).add(bb[1]).add(bb[2]).add(tiny)), who, a: ia, b: ib, count: most, n, t, u, ma, mb, ia: ba, ib: bb, grip: l.one(28), rate: l.one(29), scale: l.one(30), ease: l.one(31), spots, ca, cb, rub: [rub.dot(t), rub.dot(u)], rub_mass: [k22.mul(det), k12.mul(det).neg(), k11.mul(det)]
         twist: l.one(35), twist_mass: one.div(heavy(ba, n).dot(n).add(heavy(bb, n).dot(n)).add(tiny))
     }
 }
@@ -277,6 +285,18 @@ pub fn Press.solve(mut p: Press, flux: [Flux], rate: f32, pushes: bool) {
     }
     let slide = vb.add(wb.cross(p.cb)).sub(va).sub(wa.cross(p.ca))
     let (x, y) = (slide.dot(p.t), slide.dot(p.u))
+    if p.extra {
+        x = x.add(p.belt[0])
+        y = y.add(p.belt[1])
+        let may = p.roll.mul(sum)
+        let j = p.rolled.sub(wb.sub(wa).by(p.roll_mass))
+        let k = may.div(j.dot(j).add(std.simd.f32x8.splat(1.0e-20)).sqrt()).min(one)
+        let now = j.by(k)
+        let q = now.sub(p.rolled)
+        p.rolled = now
+        wa = wa.sub(heavy(p.ia, q))
+        wb = wb.add(heavy(p.ib, q))
+    }
     let (fx, fy) = (p.rub[0].sub(p.rub_mass[0].mul(x).add(p.rub_mass[1].mul(y))), p.rub[1].sub(p.rub_mass[1].mul(x).add(p.rub_mass[2].mul(y))))
     let may = p.grip.mul(sum)
     let size = fx.mul(fx).add(fy.mul(fy)).add(std.simd.f32x8.splat(1.0e-20)).sqrt()

@@ -1,0 +1,191 @@
+/// What is there: whole shapes put or swept through the world, and someone who walks in it.
+namespace bloodbox
+
+/// The corners of part k where it is now; of a mesh, those of triangle t.
+fn World.core(w: World, k: u64, t: u32) -> Core {
+    let b = w.parts[k].body.to_u64()
+    let p = Pose { turn: w.mass[b].turn, at: w.mass[b].at }.after(Pose { turn: w.parts[k].turn, at: w.parts[k].at })
+    let c = Core.of(w.parts[k].form, w.parts[k].half, .None, p)
+    let s = w.parts[k].shape.to_u64()
+    if w.parts[k].form == .Hull {
+        c.n = w.hulls[s].n.to_u64()
+        for i in 0..c.n { c.p[i] = p.at.add(p.turn.rot(w.hulls[s].points[i])) }
+    }
+    if w.parts[k].form == .Mesh {
+        c.n = 3
+        for i in 0u64..3 { c.p[i] = p.at.add(p.turn.rot(w.meshes[s].points[w.meshes[s].tris[t.to_u64()][i].to_u64()])) }
+    }
+    c
+}
+fn Core.hold(c: Core, go: V3) -> (V3, V3) {
+    let (low, high) = (c.p[0], c.p[0])
+    for i in 1..c.n {
+        low = least_of(low, c.p[i])
+        high = most_of(high, c.p[i])
+    }
+    let r = v3(c.r, c.r, c.r)
+    (least_of(low, low.add(go)).sub(r), most_of(high, high.add(go)).add(r))
+}
+/// Every part, and triangle of a mesh, that reaches into a box: [part, triangle].
+fn World.about_here(w: World, low: V3, high: V3, meets: u32) -> Vec<[u32; 2]> {
+    let (near, out): (Vec<u32>, Vec<[u32; 2]>) = ([], [])
+    w.still.find(low, high, mut near)
+    w.moving.find(low, high, mut near)
+    for k in near {
+        let i = k.to_u64()
+        if w.parts[i].layer & meets == 0 || w.parts[i].sense { continue }
+        if w.parts[i].form != .Mesh {
+            out.push([k, NONE])
+            continue
+        }
+        let b = w.parts[i].body.to_u64()
+        let (l, h) = box_round(Pose { turn: w.mass[b].turn, at: w.mass[b].at }.after(Pose { turn: w.parts[i].turn, at: w.parts[i].at }).undo(), low, high)
+        let tris: Vec<u32> = []
+        w.meshes[w.parts[i].shape.to_u64()].find(l, h, mut tris)
+        for t in tris { out.push([k, t]) }
+    }
+    out
+}
+/// Which bodies a shape touches, were it there.
+pub fn World.within(mut w: World, form: Form, half: V3, at: Pose, meets: u32) -> Vec<u32> {
+    w.still.ready()
+    w.moving.ready()
+    let c = Core.of(form, half, .None, at)
+    let (low, high) = c.hold(v3(0.0, 0.0, 0.0))
+    let out: Vec<u32> = []
+    for k in w.about_here(low, high, meets) {
+        let b = w.parts[k[0].to_u64()].body
+        if out.contains(b) { continue }
+        let o = w.core(k[0].to_u64(), k[1])
+        if c.near(o).far <= c.r + o.r { out.push(b) }
+    }
+    out
+}
+/// What a shape meets first on its way from a place by `go`: far is how much of the way it gets, 0 to 1.
+pub fn World.sweep(mut w: World, form: Form, half: V3, at: Pose, go: V3, meets: u32) -> Option<Met> {
+    w.still.ready()
+    w.moving.ready()
+    let c = Core.of(form, half, .None, at)
+    let (low, high) = c.hold(go)
+    let best = Met { body: NONE, far: 2.0, out: v3(0.0, 1.0, 0.0) }
+    for k in w.about_here(low, high, meets) { if c.cast(w.core(k[0].to_u64(), k[1]), go) is .Some(h) { if h.0 < best.far { best = Met { body: w.parts[k[0].to_u64()].body, far: h.0, out: h.2 } } } }
+    if best.body == NONE { .None } else { .Some(best) }
+}
+/// Where someone came to, and what they stand on: NONE in the air. up: which way the ground looks.
+pub struct Walked { pub at: V3, pub on: u32, pub up: V3 }
+/// Moves an upright rod, `tall` from the ground to its top and `wide` from its middle to its side, its foot at `foot`: along walls, up steps no higher than `step`, and not up slopes whose up.y is less
+/// than `steep`. It pushes nothing and is itself no body: give it a layer of things it should go through.
+pub fn World.walk(mut w: World, foot: V3, tall: f32, wide: f32, go: V3, step: f32, steep: f32, meets: u32) -> Walked {
+    let half = v3(wide, std.f32.max(tall * 0.5 - wide, 0.001), wide)
+    let mid = v3(0.0, tall * 0.5, 0.0)
+    let at = w.squeeze(foot.add(mid), half, meets)
+    let flat = v3(go.x, 0.0, go.z)
+    let from = at
+    at = w.slip(at, half, flat, steep, meets)
+    // stopped? perhaps it is only a step
+    if step > 0.0 && flat.size() > 1.0e-6 && at.sub(from).size() < flat.size() * 0.98 {
+        let up = at_most(w.sweep(.Rod, half, Pose { turn: NO_TURN, at: from }, v3(0.0, step, 0.0), meets), step)
+        let over = w.slip(from.add(v3(0.0, up, 0.0)), half, flat, steep, meets)
+        if w.sweep(.Rod, half, Pose { turn: NO_TURN, at: over }, v3(0.0, 0.0 - up, 0.0), meets) is .Some(d) {
+            let to = over.sub(v3(0.0, up * d.far, 0.0))
+            if d.out.y >= steep && v3(to.x - from.x, 0.0, to.z - from.z).size() > v3(at.x - from.x, 0.0, at.z - from.z).size() + 1.0e-4 { at = to }
+        }
+    }
+    if go.y > 0.0 {
+        at = at.add(v3(0.0, at_most(w.sweep(.Rod, half, Pose { turn: NO_TURN, at }, v3(0.0, go.y, 0.0), meets), go.y), 0.0))
+        return Walked { at: at.sub(mid), on: NONE, up: v3(0.0, 1.0, 0.0) }
+    }
+    let down = std.f32.max(0.0 - go.y, 0.02)
+    if w.sweep(.Rod, half, Pose { turn: NO_TURN, at }, v3(0.0, 0.0 - down, 0.0), meets) is .Some(d) {
+        at = at.sub(v3(0.0, std.f32.min(down * d.far, 0.0 - go.y), 0.0))
+        if d.out.y >= steep { return Walked { at: at.sub(mid), on: d.body, up: d.out } }
+        // too steep to stand on: it slides off
+        at = w.slip(at, half, v3(d.out.x, 0.0, d.out.z).mul(down * 0.7), 0.0, meets)
+        return Walked { at: at.sub(mid), on: NONE, up: d.out }
+    }
+    Walked { at: at.add(v3(0.0, std.f32.min(go.y, 0.0), 0.0)).sub(mid), on: NONE, up: v3(0.0, 1.0, 0.0) }
+}
+fn at_most(m: Option<Met>, all: f32) -> f32 { if m is .Some(h) { std.f32.max(all * h.far - 0.001, 0.0) } else { all } }
+/// Goes as far as it can, and along what it meets.
+fn World.slip(mut w: World, from: V3, half: V3, go: V3, steep: f32, meets: u32) -> V3 {
+    let (at, left, last) = (from, go, v3(0.0, 0.0, 0.0))
+    for turn in 0u64..4 {
+        if left.size() < 1.0e-5 { break }
+        if w.sweep(.Rod, half, Pose { turn: NO_TURN, at }, left, meets) is .Some(h) {
+            at = at.add(left.mul(h.far)).add(h.out.mul(0.001))
+            left = left.mul(1.0 - h.far)
+            // a slope too steep to climb is a wall
+            let n = if h.out.y > 0.0 && h.out.y < steep { v3(h.out.x, 0.0, h.out.z).unit() } else { h.out }
+            left = left.sub(n.mul(std.f32.min(left.dot(n), 0.0)))
+            if turn > 0 && left.dot(last) < 0.0 {
+                let c = n.cross(last)
+                left = if c.size() > 1.0e-4 { c.mul(left.dot(c) / c.dot(c)) } else { v3(0.0, 0.0, 0.0) }
+            }
+            last = n
+        } else { return at.add(left) }
+    }
+    at
+}
+/// Out of whatever it has come to be in.
+fn World.squeeze(mut w: World, from: V3, half: V3, meets: u32) -> V3 {
+    let at = from
+    w.still.ready()
+    w.moving.ready()
+    for _ in 0u64..4 {
+        let c = Core.of(.Rod, half, .None, Pose { turn: NO_TURN, at })
+        let (low, high) = c.hold(v3(0.0, 0.0, 0.0))
+        let (most, way) = (0.0005f32, v3(0.0, 0.0, 0.0))
+        for k in w.about_here(low, high, meets) {
+            let o = w.core(k[0].to_u64(), k[1])
+            let d = c.near(o)
+            let deep = c.r + o.r - d.far
+            if deep > most && d.far > 1.0e-5 {
+                most = deep
+                way = d.a.sub(d.b).mul(deep / d.far)
+            }
+        }
+        if way.size() == 0.0 { break }
+        at = at.add(way)
+    }
+    at
+}
+/// Water up to `level`, so many kilograms to a cubic metre, for the next dt seconds: lifts what is in it and slows it down. flow: where the water itself goes.
+pub fn World.water(mut w: World, level: f32, thick: f32, flow: V3, dt: f32) {
+    for n in 0..w.awake.len() {
+        let b = w.awake[n].to_u64()
+        if w.mass[b].light == 0.0 { continue }
+        let k = w.mass[b].first
+        while k != NONE {
+            let i = k.to_u64()
+            let (low, high) = w.parts[i].bounds(w.mass[b], w)
+            k = w.parts[i].next
+            if low.y >= level { continue }
+            let under = std.f32.clamp((level - low.y) / std.f32.max(high.y - low.y, 0.001), 0.0, 1.0)
+            let room = if w.parts[i].form == .Hull { w.hulls[w.parts[i].shape.to_u64()].volume } else { volume(w.parts[i].form, w.parts[i].half) }
+            // lifted at four places about it, each as deep as it is, so that it rights itself
+            let p = w.mass[b].at.add(w.mass[b].turn.rot(w.parts[i].at))
+            let side = high.sub(low).mul(0.25)
+            let q = w.mass[b].turn.after(w.parts[i].turn)
+            for c in [v3(side.x, 0.0, side.z), v3(0.0 - side.x, 0.0, side.z), v3(side.x, 0.0, 0.0 - side.z), v3(0.0 - side.x, 0.0, 0.0 - side.z)] {
+                let r = q.rot(c)
+                let deep = std.f32.clamp((level - (p.y + r.y)) / std.f32.max(high.y - low.y, 0.001) + 0.5, 0.0, 1.0)
+                w.kick(b, w.pull.mul(-0.25 * deep * room * thick * w.mass[b].fall * dt), p.add(r).sub(w.mass[b].at))
+            }
+            let slow = 1.0 - 1.0 / (1.0 + dt * 2.0 * under * std.f32.max(room * thick * w.mass[b].light, 0.2))
+            let (v, s) = (w.flux[b].speed(), w.flux[b].spin())
+            let (v, s) = (v.add(flow.sub(v).mul(slow)), s.mul(1.0 - slow))
+            w.flux[b].begin(v, s)
+        }
+    }
+}
+/// Wind on everything awake that moves: as fast as `blows`, for the next dt seconds.
+pub fn World.wind(mut w: World, blows: V3, dt: f32) {
+    for n in 0..w.awake.len() {
+        let b = w.awake[n].to_u64()
+        if w.mass[b].light == 0.0 { continue }
+        let d = blows.sub(w.flux[b].speed())
+        // half the weight of the air, times the surface, times how fast
+        let j = d.mul(0.6 * d.size() * w.mass[b].reach * w.mass[b].reach * 2.0 * dt)
+        w.kick(b, if j.size() * w.mass[b].light > d.size() { d.mul(1.0 / w.mass[b].light) } else { j }, v3(0.0, 0.0, 0.0))
+    }
+}

@@ -51,6 +51,8 @@ pub fn World.step(mut w: World, dt: f32) {
     w.crew_up(1)
     let crews = std.mem.take(mut w.crews)
     w.blows.clear()
+    w.met.clear()
+    w.left.clear()
     w.still.ready()
     w.moving.ready()
     for s in w.stirred { w.seek(s, mut crews[0].found, mut crews[0].pairs) }
@@ -94,6 +96,8 @@ pub fn World.step_on(mut w: World, dt: f32, workers: u64) needs { std.tasks.Task
     let crews = std.mem.take(mut w.crews)
     crews.truncate(many)
     w.blows.clear()
+    w.met.clear()
+    w.left.clear()
     w.still.ready()
     w.moving.ready()
     std.tasks.par_for_chunks_mut(mut crews, 1, |k, mut c| { for n in share(w.stirred.len(), k, many)..share(w.stirred.len(), k + 1, many) { w.seek(w.stirred[n], mut c[0].found, mut c[0].pairs) } })
