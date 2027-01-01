@@ -53,6 +53,7 @@ pub fn World.colour(mut w: World) {
         let t = w.active[n].to_u64()
         if w.touches[t].n == 0 { continue }
         let (a, b) = (w.touches[t].a.to_u64(), w.touches[t].b.to_u64())
+        if !w.touches[t].met || w.touches[t].spring > 0.0 { w.greet(t, w.mass[a].turn.rot(w.touches[t].out)) }
         let (fa, fb) = (w.mass[a].light > 0.0, w.mass[b].light > 0.0)
         let taken = (if fa { w.used[a] } else { 0 }) | (if fb { w.used[b] } else { 0 })
         // those with what stays put go last, so that they have the last word
@@ -103,25 +104,8 @@ priv fn Eight.square(n: Eight) -> Eight {
     v.by(std.simd.f32x8.splat(1.0).div(v.dot(v).add(std.simd.f32x8.splat(1.0e-20)).sqrt()))
 }
 
-/// Packs the contacts eight by eight, with all that stays the same during the step.
-pub fn World.prepare(mut w: World, h: f32) {
-    w.presses.clear()
-    w.runs.clear()
-    let hertz = std.f32.min(30.0, 0.125 / h)
-    let (soft, firm) = (softness(hertz, 10.0, h), softness(hertz * 2.0, 5.0, h))
-    for c in 0..w.colours.len() {
-        let n = w.colours[c].len()
-        if n == 0 { continue }
-        // the last colour is for those that found none: one by one
-        let wide: u64 = if c == 27 { 1 } else { 8 }
-        let at: u64 = 0
-        while at < n {
-            w.pack(c, at, std.num.min(wide, n - at), soft, firm)
-            at += wide
-        }
-    }
-}
-priv fn World.pack(mut w: World, c: u64, from: u64, count: u64, soft: [f32; 3], firm: [f32; 3]) {
+/// Up to eight contacts of colour c, side by side.
+pub fn World.pack(w: World, c: u64, from: u64, count: u64, soft: [f32; 3], firm: [f32; 3]) -> Press {
     let l = Loom { v: [[0.0; 8]; 68] }
     let (who, ia, ib) = ([NONE; 8], [0u32; 8], [0u32; 8])
     let most: u32 = 0
@@ -132,7 +116,6 @@ priv fn World.pack(mut w: World, c: u64, from: u64, count: u64, soft: [f32; 3], 
         ia[k] = w.touches[t].a
         ib[k] = w.touches[t].b
         let (a, b) = (ia[k].to_u64(), ib[k].to_u64())
-        if !w.touches[t].met || w.touches[t].spring > 0.0 { w.greet(t, w.mass[a].turn.rot(w.touches[t].out)) }
         l.body(0, k, w.mass[a])
         l.body(11, k, w.mass[b])
         l.way(22, k, w.mass[b].at.sub(w.mass[a].at))
@@ -142,13 +125,12 @@ priv fn World.pack(mut w: World, c: u64, from: u64, count: u64, soft: [f32; 3], 
         l.v[29][k] = s[0]
         l.v[30][k] = s[1]
         l.v[31][k] = s[2]
-        l.way(32, k, w.touches[t].rub)
-        l.v[35][k] = w.touches[t].twist
+        for i in 0u64..4 { l.v[32 + i][k] = w.echoes[t].get(4 + i) }
         most = std.num.max(most, w.touches[t].n)
         for i in 0..w.touches[t].n.to_u64() {
             l.way(36 + i * 8, k, w.touches[t].on_a[i])
             l.way(39 + i * 8, k, w.touches[t].on_b[i])
-            l.v[42 + i * 8][k] = w.touches[t].push[i]
+            l.v[42 + i * 8][k] = w.echoes[t].get(i)
             l.v[43 + i * 8][k] = 1.0
         }
     }
@@ -190,10 +172,10 @@ priv fn World.pack(mut w: World, c: u64, from: u64, count: u64, soft: [f32; 3], 
     let k22 = ma.add(mb).add(heavy(ba, ya).dot(ya)).add(heavy(bb, yb).dot(yb))
     let det = one.div(k11.mul(k22).sub(k12.mul(k12)).add(tiny))
     let rub = l.three(32)
-    w.presses.push(Press {
+    Press {
         who, a: ia, b: ib, count: most, n, t, u, ma, mb, ia: ba, ib: bb, grip: l.one(28), rate: l.one(29), scale: l.one(30), ease: l.one(31), spots, ca, cb, rub: [rub.dot(t), rub.dot(u)], rub_mass: [k22.mul(det), k12.mul(det).neg(), k11.mul(det)]
         twist: l.one(35), twist_mass: one.div(heavy(ba, n).dot(n).add(heavy(bb, n).dot(n)).add(tiny))
-    })
+    }
 }
 /// The first picture of a blow, and what will spring back from it.
 priv fn World.greet(mut w: World, t: u64, n: V3) {
@@ -215,32 +197,28 @@ priv fn World.greet(mut w: World, t: u64, n: V3) {
 }
 
 @inline(always)
-priv fn lane(f: [Flux; 8], k: u64) -> simd<f32, 8> { std.simd.f32x8.from_array([f[0].v[k], f[1].v[k], f[2].v[k], f[3].v[k], f[4].v[k], f[5].v[k], f[6].v[k], f[7].v[k]]) }
+priv fn Flux.all(f: Flux) -> [f32; 13] { [f.get(0), f.get(1), f.get(2), f.get(3), f.get(4), f.get(5), f.get(6), f.get(7), f.get(8), f.get(9), f.get(10), f.get(11), f.get(12)] }
+@inline(always)
+priv fn lane(f: [[f32; 13]; 8], k: u64) -> simd<f32, 8> { std.simd.f32x8.from_array([f[0][k], f[1][k], f[2][k], f[3][k], f[4][k], f[5][k], f[6][k], f[7][k]]) }
 @inline(always)
 priv fn gather(flux: [Flux], i: [u32; 8]) -> Doing {
-    let f = [flux[i[0].to_u64()], flux[i[1].to_u64()], flux[i[2].to_u64()], flux[i[3].to_u64()], flux[i[4].to_u64()], flux[i[5].to_u64()], flux[i[6].to_u64()], flux[i[7].to_u64()]]
+    let f = [flux[i[0].to_u64()].all(), flux[i[1].to_u64()].all(), flux[i[2].to_u64()].all(), flux[i[3].to_u64()].all(), flux[i[4].to_u64()].all(), flux[i[5].to_u64()].all(), flux[i[6].to_u64()].all(), flux[i[7].to_u64()].all()]
     Doing { v: Eight { x: lane(f, 0), y: lane(f, 1), z: lane(f, 2) }, w: Eight { x: lane(f, 3), y: lane(f, 4), z: lane(f, 5) }, at: Eight { x: lane(f, 6), y: lane(f, 7), z: lane(f, 8) }, q: Eight { x: lane(f, 9), y: lane(f, 10), z: lane(f, 11) }, qw: lane(f, 12) }
 }
+/// Number 0, the world, is never written: many contacts at once may be with what stands still, and with the places that are left over.
 @inline(always)
-priv fn scatter(mut flux: [Flux], i: [u32; 8], v: Eight, w: Eight) {
+priv fn scatter(flux: [Flux], i: [u32; 8], light: simd<f32, 8>, v: Eight, w: Eight) {
     let r = [v.x.to_array(), v.y.to_array(), v.z.to_array(), w.x.to_array(), w.y.to_array(), w.z.to_array()]
+    let moves = light.to_array()
     for k in 0u64..8 {
+        if moves[k] == 0.0 { continue }
         let b = i[k].to_u64()
-        flux[b].v[0] = r[0][k]
-        flux[b].v[1] = r[1][k]
-        flux[b].v[2] = r[2][k]
-        flux[b].v[3] = r[3][k]
-        flux[b].v[4] = r[4][k]
-        flux[b].v[5] = r[5][k]
+        for j in 0u64..6 { flux[b].set(j, r[j][k]) }
     }
 }
 
-/// kind: 0 gives every contact the push it had, 1 solves them and lets what is too deep come out, 2 solves them without that, so that coming out leaves no speed behind.
-pub fn World.press(mut w: World, kind: u32, h: f32) {
-    let flux = w.flux.view_of_mut()
-    if kind == 0 { for i in 0..w.presses.len() { w.presses[i].warm(mut flux) } } else if kind == 1 { for i in 0..w.presses.len() { w.presses[i].solve(mut flux, 1.0 / h, true) } } else { for i in 0..w.presses.len() { w.presses[i].solve(mut flux, 1.0 / h, false) } }
-}
-priv fn Press.warm(p: Press, mut flux: [Flux]) {
+/// Gives every contact the push it had.
+pub fn Press.warm(p: Press, flux: [Flux]) {
     let (a, b) = (gather(flux, p.a), gather(flux, p.b))
     let (va, wa, vb, wb) = (a.v, a.w, b.v, b.w)
     for i in 0..p.count.to_u64() {
@@ -256,10 +234,11 @@ priv fn Press.warm(p: Press, mut flux: [Flux]) {
     wa = wa.sub(heavy(p.ia, p.ca.cross(q).add(s)))
     vb = vb.add(q.by(p.mb))
     wb = wb.add(heavy(p.ib, p.cb.cross(q).add(s)))
-    scatter(mut flux, p.a, va, wa)
-    scatter(mut flux, p.b, vb, wb)
+    scatter(flux, p.a, p.ma, va, wa)
+    scatter(flux, p.b, p.mb, vb, wb)
 }
-priv fn Press.solve(mut p: Press, mut flux: [Flux], rate: f32, pushes: bool) {
+/// pushes: lets what is too deep come out. Without, it is solved so that coming out leaves no speed behind.
+pub fn Press.solve(mut p: Press, flux: [Flux], rate: f32, pushes: bool) {
     let (a, b) = (gather(flux, p.a), gather(flux, p.b))
     let (va, wa, vb, wb) = (a.v, a.w, b.v, b.w)
     let (zero, one, fast, most) = (std.simd.f32x8.splat(0.0), std.simd.f32x8.splat(1.0), std.simd.f32x8.splat(rate), std.simd.f32x8.splat(-3.0))
@@ -309,25 +288,17 @@ priv fn Press.solve(mut p: Press, mut flux: [Flux], rate: f32, pushes: bool) {
     wa = wa.sub(heavy(p.ia, p.ca.cross(q)))
     vb = vb.add(q.by(p.mb))
     wb = wb.add(heavy(p.ib, p.cb.cross(q)))
-    scatter(mut flux, p.a, va, wa)
-    scatter(mut flux, p.b, vb, wb)
+    scatter(flux, p.a, p.ma, va, wa)
+    scatter(flux, p.b, p.mb, vb, wb)
 }
 
-/// Remembers how hard each contact pressed, for the next step to begin with.
-pub fn World.keep(mut w: World) {
-    for i in 0..w.presses.len() {
-        let (x, y, twist) = (w.presses[i].rub[0].to_array(), w.presses[i].rub[1].to_array(), w.presses[i].twist.to_array())
-        let push = [w.presses[i].spots[0].push.to_array(), w.presses[i].spots[1].push.to_array(), w.presses[i].spots[2].push.to_array(), w.presses[i].spots[3].push.to_array()]
-        let (tx, ty, tz) = (w.presses[i].t.x.to_array(), w.presses[i].t.y.to_array(), w.presses[i].t.z.to_array())
-        let (ux, uy, uz) = (w.presses[i].u.x.to_array(), w.presses[i].u.y.to_array(), w.presses[i].u.z.to_array())
-        for k in 0u64..8 {
-            let t = w.presses[i].who[k]
-            if t == NONE { break }
-            let q = t.to_u64()
-            w.touches[q].rub = v3(tx[k] * x[k] + ux[k] * y[k], ty[k] * x[k] + uy[k] * y[k], tz[k] * x[k] + uz[k] * y[k])
-            w.touches[q].twist = twist[k]
-            w.touches[q].push = [push[0][k], push[1][k], push[2][k], push[3][k]]
-        }
+/// Remembers how hard each contact pressed.
+pub fn Press.keep(p: Press, echoes: Vec<Echo>) {
+    let rub = p.t.by(p.rub[0]).add(p.u.by(p.rub[1]))
+    let all = [p.spots[0].push.to_array(), p.spots[1].push.to_array(), p.spots[2].push.to_array(), p.spots[3].push.to_array(), rub.x.to_array(), rub.y.to_array(), rub.z.to_array(), p.twist.to_array()]
+    for k in 0u64..8 {
+        if p.who[k] == NONE { break }
+        for i in 0u64..8 { echoes[p.who[k].to_u64()].set(i, all[i][k]) }
     }
 }
 /// What springs back does so after all is solved.
@@ -349,12 +320,14 @@ pub fn World.rebound(mut w: World) {
 }
 /// A push p at an arm r, straight into the speeds.
 @inline
-pub fn World.kick(mut w: World, i: u64, p: V3, r: V3) {
-    let (m, s) = (w.mass[i].light, times(w.mass[i].bulk, r.cross(p)))
-    w.flux[i].v[0] += p.x * m
-    w.flux[i].v[1] += p.y * m
-    w.flux[i].v[2] += p.z * m
-    w.flux[i].v[3] += s.x
-    w.flux[i].v[4] += s.y
-    w.flux[i].v[5] += s.z
+pub fn World.kick(w: World, i: u64, p: V3, r: V3) {
+    let m = w.mass[i].light
+    if m == 0.0 { return }
+    let s = times(w.mass[i].bulk, r.cross(p))
+    w.flux[i].add(0, p.x * m)
+    w.flux[i].add(1, p.y * m)
+    w.flux[i].add(2, p.z * m)
+    w.flux[i].add(3, s.x)
+    w.flux[i].add(4, s.y)
+    w.flux[i].add(5, s.z)
 }

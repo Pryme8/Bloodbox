@@ -1,0 +1,259 @@
+/// The parts of a step that threads share out. Each worker has contacts of its own, colour by colour, and they wait for each other at a bell between colours. Nothing in it depends on how many there
+/// are: one worker and eight come to the same numbers.
+namespace bloodbox
+
+/// What one worker has to itself. runs: for each colour, which of its presses, from and to.
+pub struct Crew { priv found: Vec<u32>, priv pairs: Vec<[u32; 2]>, priv presses: Vec<Press>, priv runs: Vec<[u32; 2]>, priv joints: Vec<Tether> }
+/// Numbers that any worker may add to.
+pub struct Heard { priv n: std.sync.Atomic<u64>, priv v: Vec<std.sync.Atomic<u32>> }
+pub fn Heard.new() -> Heard { Heard { n: std.sync.Atomic.new(0u64), v: [] } }
+fn Heard.ready(mut h: Heard, room: u64) {
+    h.n.store(0, std.sync.Ordering.Relaxed)
+    if h.v.len() >= room { return }
+    h.v.reserve(room - h.v.len())
+    while h.v.len() < room { h.v.push(std.sync.Atomic.new(0u32)) }
+}
+fn Heard.add(h: Heard, k: u32) { h.v[h.n.fetch_add(1, std.sync.Ordering.Relaxed)].store(k, std.sync.Ordering.Relaxed) }
+/// In order, so that it does not matter who spoke first.
+fn Heard.all(h: Heard) -> Vec<u32> {
+    let n = h.n.load(std.sync.Ordering.Acquire)
+    let out: Vec<u32> = Vec.with_capacity<u32>(n)
+    for i in 0..n { out.push(h.v[i].load(std.sync.Ordering.Relaxed)) }
+    out.sort()
+    out
+}
+/// All wait until all have come. `round` is each worker's own count.
+@align(128)
+struct Bell { n: std.sync.Atomic<u64> }
+@inline
+fn Bell.wait(b: Bell, mut round: u64, workers: u64) {
+    if workers == 1 { return }
+    round += workers
+    let _ = b.n.fetch_add(1, std.sync.Ordering.AcqRel)
+    while b.n.load(std.sync.Ordering.Acquire) < round {}
+}
+
+fn World.crew_up(mut w: World, workers: u64) { while w.crews.len() < workers { w.crews.push(Crew { found: [], pairs: [], presses: [], runs: [], joints: [] }) } }
+@inline
+fn World.tick(mut w: World, i: u64, from: u64) -> u64 {
+    let t = std.perf.now_ns()
+    w.clock[i] += t - from
+    t
+}
+@inline
+fn share(n: u64, k: u64, of: u64) -> u64 { n * k / of }
+fn piece(n: u64, of: u64) -> u64 { std.num.max(1u64, (n + of - 1) / of) }
+
+/// Goes on by dt seconds, best the same each time.
+pub fn World.step(mut w: World, dt: f32) {
+    if dt <= 0.0 { return }
+    let t = std.perf.now_ns()
+    w.crew_up(1)
+    let crews = std.mem.take(mut w.crews)
+    w.blows.clear()
+    w.still.ready()
+    w.moving.ready()
+    for s in w.stirred { w.seek(s, mut crews[0].found, mut crews[0].pairs) }
+    w.introduce(mut crews)
+    t = w.tick(0, t)
+    let heard = std.mem.replace(mut w.heard, Heard.new())
+    let touches = std.mem.take(mut w.touches)
+    heard.ready(touches.len())
+    for a in w.active { touches[a.to_u64()].feel(a, w, heard, dt) }
+    w.touches = move touches
+    w.listen(heard)
+    t = w.tick(1, t)
+    w.colour()
+    t = w.tick(2, t)
+    let h = dt / w.steps.to_f32()
+    std.mem.swap(mut crews[0].joints, mut w.joints)
+    let bell = Bell { n: std.sync.Atomic.new(0u64) }
+    crews[0].work(w, bell, 0, 1, h, dt)
+    std.mem.swap(mut crews[0].joints, mut w.joints)
+    w.rebound()
+    t = w.tick(3, t)
+    let mass = std.mem.take(mut w.mass)
+    heard.ready(mass.len())
+    for i in w.awake { mass[i.to_u64()].arrive(i, w, heard, dt) }
+    w.mass = move mass
+    w.land(heard, dt)
+    w.heard = move heard
+    w.crews = move crews
+    t = w.tick(4, t)
+    if w.sleeps { w.settle() }
+    let _ = w.tick(5, t)
+}
+/// The same on several threads: provide std.tasks.PoolTasks where the program begins. More than there are cores to spare makes it slower, as they wait for each other.
+pub fn World.step_on(mut w: World, dt: f32, workers: u64) needs { std.tasks.Tasks } {
+    let many = std.num.min(std.num.min(workers, std.tasks.Tasks.width()), 32)
+    if many < 2 || w.active.len() + w.awake.len() < 256 {
+        w.step(dt)
+        return
+    }
+    if dt <= 0.0 { return }
+    let t = std.perf.now_ns()
+    w.crew_up(many)
+    let crews = std.mem.take(mut w.crews)
+    crews.truncate(many)
+    w.blows.clear()
+    w.still.ready()
+    w.moving.ready()
+    std.tasks.par_for_chunks_mut(mut crews, 1, |k, mut c| { for n in share(w.stirred.len(), k, many)..share(w.stirred.len(), k + 1, many) { w.seek(w.stirred[n], mut c[0].found, mut c[0].pairs) } })
+    w.introduce(mut crews)
+    t = w.tick(0, t)
+    let heard = std.mem.replace(mut w.heard, Heard.new())
+    let touches = std.mem.take(mut w.touches)
+    heard.ready(touches.len())
+    let part = piece(touches.len(), many)
+    std.tasks.par_for_chunks_mut(mut touches, part, |k, mut c| { for i in 0..c.len() { if c[i].slot != NONE { c[i].feel((k * part + i).to_u32(), w, heard, dt) } } })
+    w.touches = move touches
+    w.listen(heard)
+    t = w.tick(1, t)
+    w.colour()
+    t = w.tick(2, t)
+    let h = dt / w.steps.to_f32()
+    std.mem.swap(mut crews[0].joints, mut w.joints)
+    let bell = Bell { n: std.sync.Atomic.new(0u64) }
+    std.tasks.par_for_chunks_mut(mut crews, 1, |k, mut c| { c[0].work(w, bell, k, many, h, dt) })
+    std.mem.swap(mut crews[0].joints, mut w.joints)
+    w.rebound()
+    t = w.tick(3, t)
+    let mass = std.mem.take(mut w.mass)
+    heard.ready(mass.len())
+    let part = piece(mass.len(), many)
+    std.tasks.par_for_chunks_mut(mut mass, part, |k, mut c| { for i in 0..c.len() { if c[i].nap == NONE && (c[i].light > 0.0 || c[i].hand) { c[i].arrive((k * part + i).to_u32(), w, heard, dt) } } })
+    w.mass = move mass
+    w.land(heard, dt)
+    w.heard = move heard
+    w.crews = move crews
+    t = w.tick(4, t)
+    if w.sleeps { w.settle() }
+    let _ = w.tick(5, t)
+}
+/// Pairs that were found become contacts.
+fn World.introduce(mut w: World, mut crews: Vec<Crew>) {
+    for c in 0..crews.len() {
+        for p in crews[c].pairs { if w.pairs.put((p[0].to_u64() << 32) | p[1].to_u64()) { w.begin(p[0], p[1]) } }
+        crews[c].pairs.clear()
+    }
+    w.stirred.clear()
+}
+fn World.listen(mut w: World, heard: Heard) { for t in heard.all() { w.hear(t) } }
+
+/// What one worker does of the solving.
+fn Crew.work(mut c: Crew, w: World, bell: Bell, k: u64, many: u64, h: f32, dt: f32) {
+    let round: u64 = 0
+    c.prepare(w, k, many, h)
+    if k == 0 { for j in 0..c.joints.len() { c.joints[j].ready(w, h) } }
+    bell.wait(mut round, many)
+    let tied = k == 0 && c.joints.len() > 0
+    let (from, to) = (share(w.awake.len(), k, many), share(w.awake.len(), k + 1, many))
+    for _ in 0..w.steps {
+        for n in from..to {
+            let b = w.awake[n].to_u64()
+            w.flux[b].hurry(w.mass[b], w.pull, h)
+        }
+        bell.wait(mut round, many)
+        if tied { for j in 0..c.joints.len() { c.joints[j].warm(w) } }
+        if w.ties { bell.wait(mut round, many) }
+        for r in 0..c.runs.len() {
+            for i in c.runs[r][0]..c.runs[r][1] { c.presses[i.to_u64()].warm(w.flux) }
+            bell.wait(mut round, many)
+        }
+        if tied { c.pull(w, h, true) }
+        if w.ties { bell.wait(mut round, many) }
+        for r in 0..c.runs.len() {
+            for i in c.runs[r][0]..c.runs[r][1] { c.presses[i.to_u64()].solve(w.flux, 1.0 / h, true) }
+            bell.wait(mut round, many)
+        }
+        for n in from..to { w.flux[w.awake[n].to_u64()].go(h, dt) }
+        bell.wait(mut round, many)
+        if tied { c.pull(w, h, false) }
+        if w.ties { bell.wait(mut round, many) }
+        for r in 0..c.runs.len() {
+            for i in c.runs[r][0]..c.runs[r][1] { c.presses[i.to_u64()].solve(w.flux, 1.0 / h, false) }
+            bell.wait(mut round, many)
+        }
+    }
+    for i in 0..c.presses.len() { c.presses[i].keep(w.echoes) }
+}
+/// All joints in turn, there and back, so that a pull goes through a chain both ways.
+fn Crew.pull(mut c: Crew, w: World, h: f32, pushes: bool) {
+    let many = c.joints.len()
+    for i in 0..many { c.joints[if pushes { i } else { many - 1 - i }].solve(w, h, pushes) }
+}
+/// Packs its share of the contacts eight by eight, with all that stays the same during the step.
+fn Crew.prepare(mut c: Crew, w: World, k: u64, many: u64, h: f32) {
+    c.presses.clear()
+    c.runs.clear()
+    let hertz = std.f32.min(30.0, 0.125 / h)
+    let (soft, firm) = (softness(hertz, 10.0, h), softness(hertz * 2.0, 5.0, h))
+    for q in 0..w.colours.len() {
+        let n = w.colours[q].len()
+        if n == 0 { continue }
+        let from = c.presses.len().to_u32()
+        // the last colour is for those that found none: one by one, by one
+        if q == LAST_COLOUR { if k == 0 { for i in 0..n { c.presses.push(w.pack(q, i, 1, soft, firm)) } } } else {
+            let packs = (n + 7) / 8
+            for i in share(packs, k, many)..share(packs, k + 1, many) { c.presses.push(w.pack(q, i * 8, std.num.min(8u64, n - i * 8), soft, firm)) }
+        }
+        c.runs.push([from, c.presses.len().to_u32()])
+    }
+}
+
+@inline
+fn Flux.hurry(f: Flux, m: Mass, pull: V3, h: f32) {
+    if m.light == 0.0 { return }
+    let (k, s) = (1.0 / (1.0 + h * m.drag), 1.0 / (1.0 + h * m.spin_drag))
+    f.set(0, f.get(0) * k + pull.x * m.fall * h)
+    f.set(1, f.get(1) * k + pull.y * m.fall * h)
+    f.set(2, f.get(2) * k + pull.z * m.fall * h)
+    for i in 3u64..6 { f.set(i, f.get(i) * s) }
+}
+@inline
+fn Flux.go(f: Flux, h: f32, dt: f32) {
+    let (v, s) = (f.speed(), f.spin())
+    let fast = v.dot(v)
+    if fast > 160000.0 {
+        v = v.mul(400.0 / fast.sqrt())
+        for (k, x) in [(0u64, v.x), (1, v.y), (2, v.z)] { f.set(k, x) }
+    }
+    let round = s.dot(s)
+    // no more than an eighth of a turn in one picture
+    if round * dt * dt > 0.6168 {
+        s = s.mul(0.785398 / (dt * round.sqrt()))
+        for (k, x) in [(3u64, s.x), (4, s.y), (5, s.z)] { f.set(k, x) }
+    }
+    f.add(6, v.x * h)
+    f.add(7, v.y * h)
+    f.add(8, v.z * h)
+    let (x, y, z, q) = (s.x * h * 0.5, s.y * h * 0.5, s.z * h * 0.5, f.turned())
+    let (a, b, c, d) = (q.x + x * q.w + y * q.z - z * q.y, q.y - x * q.z + y * q.w + z * q.x, q.z + x * q.y - y * q.x + z * q.w, q.w - x * q.x - y * q.y - z * q.z)
+    let l = 1.0 / std.f32.sqrt(a * a + b * b + c * c + d * d)
+    f.set(9, a * l)
+    f.set(10, b * l)
+    f.set(11, c * l)
+    f.set(12, d * l)
+}
+/// Puts a body where it came to, and sees how quiet it is. Says its number if it has left its box.
+fn Mass.arrive(mut m: Mass, i: u32, w: World, heard: Heard, dt: f32) {
+    let f = w.flux.view_of()[i.to_u64()..i.to_u64() + 1]
+    m.at = m.at.add(f[0].went())
+    let q = f[0].turned().after(m.turn)
+    let l = 1.0 / std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
+    m.turn = Turn { x: q.x * l, y: q.y * l, z: q.z * l, w: q.w * l }
+    let (v, s) = (f[0].speed(), f[0].spin())
+    if m.light > 0.0 { m.weigh() }
+    m.quiet = if v.size() + s.size() * m.reach < 0.05 { m.quiet + dt } else { 0.0 }
+    let none = v3(0.0, 0.0, 0.0)
+    if m.hand { f[0].begin(none, none) } else { f[0].begin(v, s) }
+    if m.strayed(w, v, dt) { heard.add(i) }
+}
+fn World.land(mut w: World, heard: Heard, dt: f32) {
+    for i in heard.all() { w.follow(i.to_u64(), dt) }
+    if !w.ties { return }
+    for j in 0..w.joints.len() { if w.joints[j].broken && w.joints[j].live {
+        w.joints[j].live = false
+        w.bound.take(pair_key(w.joints[j].a, w.joints[j].b))
+    } }
+}

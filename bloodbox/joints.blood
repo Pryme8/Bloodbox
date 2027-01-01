@@ -8,7 +8,7 @@ pub enum Joins { Hold, Ball, Hinge, Rope }
 /// most: radians. force: up to how many newton metres it resists turning, or, with `drive`, how hard a hinge is made to turn at so many radians a second. breaks: how many newtons tear it, 0 for never.
 pub struct Tether {
     pub how: Joins, pub a: u32, pub b: u32, pub on_a: V3, pub on_b: V3, pub turn: Turn, pub way: V3, pub least: f32, pub most: f32, pub long: f32, pub drive: f32, pub force: f32, pub breaks: f32, pub broken: bool
-    priv live: bool, priv pull: V3, priv bend: V3, priv low: f32, priv high: f32, priv rub: V3
+    pub live: bool, priv pull: V3, priv bend: V3, priv low: f32, priv high: f32, priv rub: V3
     priv ra: V3, priv rb: V3, priv gap: V3, priv axis: V3, priv angle: f32, priv off: V3, priv point: [f32; 6], priv bulk: [f32; 6], priv one: f32
 }
 
@@ -38,6 +38,7 @@ pub fn World.join(mut w: World, how: Joins, a: u32, b: u32, at: V3, way: V3) -> 
     let (p, q) = (w.place(a), w.place(b))
     let (ia, ib) = (p.turn.back(), q.turn.back())
     let zero = v3(0.0, 0.0, 0.0)
+    w.ties = true
     w.joints.push(Tether {
         how, a, b, on_a: ia.rot(at.sub(p.at)), on_b: ib.rot(at.sub(q.at)), turn: ia.after(q.turn), way: if way.size() > 0.0 { ia.rot(way.unit()) } else { v3(0.0, 1.0, 0.0) }, least: -1.0e9, most: 1.0e9, long: 0.0, drive: 0.0, force: 0.0, breaks: 0.0, broken: false
         live: false, pull: zero, bend: zero, low: 0.0, high: 0.0, rub: zero, ra: zero, rb: zero, gap: zero, axis: zero, angle: 0.0, off: zero, point: [0.0; 6], bulk: [0.0; 6], one: 0.0
@@ -51,7 +52,7 @@ pub fn World.join(mut w: World, how: Joins, a: u32, b: u32, at: V3, way: V3) -> 
     w.wake(b)
     w.joints.len() - 1
 }
-fn pair_key(a: u32, b: u32) -> u64 { (std.num.min(a, b).to_u64() << 32) | std.num.max(a, b).to_u64() }
+pub fn pair_key(a: u32, b: u32) -> u64 { (std.num.min(a, b).to_u64() << 32) | std.num.max(a, b).to_u64() }
 /// Lets go.
 pub fn World.untie(mut w: World, j: u64) requires j < w.joints.len() {
     if w.joints[j].broken { return }
@@ -127,171 +128,155 @@ priv fn cross_mass(ma: f32, ba: [f32; 6], ra: V3, mb: f32, bb: [f32; 6], rb: V3)
     m
 }
 /// Before the small steps: where it is, how far off, and what its bodies make of a push.
-pub fn World.tie_ready(mut w: World, j: u64, h: f32) {
-    let (a, b) = (w.joints[j].a.to_u64(), w.joints[j].b.to_u64())
+pub fn Tether.ready(mut t: Tether, w: World, h: f32) {
+    let (a, b) = (t.a.to_u64(), t.b.to_u64())
     let (ma, mb) = (w.mass[a].light, w.mass[b].light)
-    let up = !w.joints[j].broken && ((mb > 0.0 && w.mass[b].nap == NONE) || (ma > 0.0 && w.mass[a].nap == NONE))
-    w.joints[j].live = up
+    let up = !t.broken && ((mb > 0.0 && w.mass[b].nap == NONE) || (ma > 0.0 && w.mass[a].nap == NONE))
+    t.live = up
     if !up { return }
     let (ba, bb) = (w.mass[a].bulk, w.mass[b].bulk)
     let (qa, qb) = (w.mass[a].turn, w.mass[b].turn)
-    let (ra, rb) = (qa.rot(w.joints[j].on_a), qb.rot(w.joints[j].on_b))
-    w.joints[j].ra = ra
-    w.joints[j].rb = rb
-    w.joints[j].gap = w.mass[b].at.add(rb).sub(w.mass[a].at).sub(ra)
-    for i in 0u64..6 { w.joints[j].bulk[i] = ba[i] + bb[i] }
-    let how = w.joints[j].how
+    let (ra, rb) = (qa.rot(t.on_a), qb.rot(t.on_b))
+    t.ra = ra
+    t.rb = rb
+    t.gap = w.mass[b].at.add(rb).sub(w.mass[a].at).sub(ra)
+    for i in 0u64..6 { t.bulk[i] = ba[i] + bb[i] }
+    let how = t.how
     if how == .Rope {
-        let s = w.joints[j].gap.size()
-        let n = if s > 1.0e-6 { w.joints[j].gap.mul(1.0 / s) } else { v3(0.0, 1.0, 0.0) }
+        let s = t.gap.size()
+        let n = if s > 1.0e-6 { t.gap.mul(1.0 / s) } else { v3(0.0, 1.0, 0.0) }
         let (xa, xb) = (ra.cross(n), rb.cross(n))
-        w.joints[j].axis = n
-        w.joints[j].angle = s
-        w.joints[j].one = 1.0 / (ma + mb + times(ba, xa).dot(xa) + times(bb, xb).dot(xb))
+        t.axis = n
+        t.angle = s
+        t.one = 1.0 / (ma + mb + times(ba, xa).dot(xa) + times(bb, xb).dot(xb))
     } else {
-        w.joints[j].point = undone(cross_mass(ma, ba, ra, mb, bb, rb))
-        if how == .Ball && w.joints[j].most >= 3.1 && w.joints[j].force == 0.0 { return }
-        let off = qb.after(qa.after(w.joints[j].turn).back())
+        t.point = undone(cross_mass(ma, ba, ra, mb, bb, rb))
+        if how == .Ball && t.most >= 3.1 && t.force == 0.0 { return }
+        let off = qb.after(qa.after(t.turn).back())
         if how == .Hinge {
-            let n = qa.rot(w.joints[j].way)
-            let t = twist(off, n)
-            w.joints[j].axis = n
-            w.joints[j].angle = t
-            w.joints[j].off = as_way(off.after(about(n, 0.0 - t)))
+            let n = qa.rot(t.way)
+            let arc = twist(off, n)
+            t.axis = n
+            t.angle = arc
+            t.off = as_way(off.after(about(n, 0.0 - arc)))
         } else {
             let e = as_way(off)
             let s = e.size()
-            w.joints[j].off = e
-            w.joints[j].angle = s
-            w.joints[j].axis = if s > 1.0e-4 { e.mul(1.0 / s) } else { v3(0.0, 1.0, 0.0) }
+            t.off = e
+            t.angle = s
+            t.axis = if s > 1.0e-4 { e.mul(1.0 / s) } else { v3(0.0, 1.0, 0.0) }
         }
-        let n = w.joints[j].axis
-        w.joints[j].one = 1.0 / std.f32.max(times(w.joints[j].bulk, n).dot(n), 1.0e-12)
+        let n = t.axis
+        t.one = 1.0 / std.f32.max(times(t.bulk, n).dot(n), 1.0e-12)
     }
 }
 @inline
-priv fn World.spun(mut w: World, a: u64, b: u64, p: V3) {
-    let (x, y) = (times(w.mass[a].bulk, p), times(w.mass[b].bulk, p))
-    w.flux[a].v[3] -= x.x
-    w.flux[a].v[4] -= x.y
-    w.flux[a].v[5] -= x.z
-    w.flux[b].v[3] += y.x
-    w.flux[b].v[4] += y.y
-    w.flux[b].v[5] += y.z
-}
-pub fn World.tie_warm(mut w: World) {
-    for j in 0..w.joints.len() {
-        if !w.joints[j].live { continue }
-        let (a, b) = (w.joints[j].a.to_u64(), w.joints[j].b.to_u64())
-        let n = w.joints[j].axis
-        let p = if w.joints[j].how == .Rope { n.mul(0.0 - w.joints[j].high) } else {
-            w.spun(a, b, w.joints[j].bend.add(w.joints[j].rub).add(n.mul(w.joints[j].low - w.joints[j].high)))
-            w.joints[j].pull
-        }
-        w.kick(a, p.mul(-1.0), w.joints[j].ra)
-        w.kick(b, p, w.joints[j].rb)
+priv fn World.spun(w: World, a: u64, b: u64, p: V3) {
+    for (i, s) in [(a, -1.0f32), (b, 1.0)] {
+        if w.mass[i].light == 0.0 { continue }
+        let x = times(w.mass[i].bulk, p).mul(s)
+        w.flux[i].add(3, x.x)
+        w.flux[i].add(4, x.y)
+        w.flux[i].add(5, x.z)
     }
 }
-@inline
-priv fn Flux.spin(f: Flux) -> V3 { v3(f.v[3], f.v[4], f.v[5]) }
-@inline
-priv fn Flux.speed(f: Flux) -> V3 { v3(f.v[0], f.v[1], f.v[2]) }
+pub fn Tether.warm(t: Tether, w: World) {
+    if !t.live { return }
+    let (a, b) = (t.a.to_u64(), t.b.to_u64())
+    let n = t.axis
+    let p = if t.how == .Rope { n.mul(0.0 - t.high) } else {
+        w.spun(a, b, t.bend.add(t.rub).add(n.mul(t.low - t.high)))
+        t.pull
+    }
+    w.kick(a, p.mul(-1.0), t.ra)
+    w.kick(b, p, t.rb)
+}
 /// One push of something that may only be pushed one way. room: how far it still may go.
 @inline
 priv fn stopped(had: f32, room: f32, speed: f32, one: f32, h: f32, s: [f32; 3], pushes: bool) -> f32 {
     let (bias, scale, ease) = if room > 0.0 { (room / h, 1.0f32, 0.0f32) } else if pushes { (std.f32.max(s[0] * room, -4.0), s[1], s[2]) } else { (0.0f32, 1.0f32, 0.0f32) }
     std.f32.max(0.0, had - one * scale * (speed + bias) - ease * had)
 }
-pub fn World.tie_solve(mut w: World, h: f32, pushes: bool) {
+pub fn Tether.solve(mut t: Tether, w: World, h: f32, pushes: bool) {
+    if !t.live { return }
     let firm = softness(std.f32.min(60.0, 0.25 / h), 2.0, h)
     let (rate, scale, ease) = if pushes { (firm[0], firm[1], firm[2]) } else { (0.0f32, 1.0f32, 0.0f32) }
-    let many = w.joints.len()
-    for i in 0..many {
-        // there and back, so that a pull goes through a chain both ways
-        let j = if pushes { i } else { many - 1 - i }
-        if !w.joints[j].live { continue }
-        let (a, b) = (w.joints[j].a.to_u64(), w.joints[j].b.to_u64())
-        let how = w.joints[j].how
-        let n = w.joints[j].axis
-        let (fa, fb) = (w.flux[a], w.flux[b])
-        let (qa, qb) = (Turn { x: fa.v[9], y: fa.v[10], z: fa.v[11], w: fa.v[12] }, Turn { x: fb.v[9], y: fb.v[10], z: fb.v[11], w: fb.v[12] })
+    let (a, b) = (t.a.to_u64(), t.b.to_u64())
+        let how = t.how
+        let n = t.axis
+        let (qa, qb) = (w.flux[a].turned(), w.flux[b].turned())
         // how the one has turned against the other since the step began; small, so that twice the ways will do
         let bent = v3(qb.x - qa.x, qb.y - qa.y, qb.z - qa.z).mul(2.0)
         if how != .Rope {
-            let force = w.joints[j].force
+            let force = t.force
             if force > 0.0 {
-                let had = w.joints[j].rub
+                let had = t.rub
                 let r = w.flux[b].spin().sub(w.flux[a].spin())
                 let now = had
-                if how == .Hinge { now = n.mul(std.f32.clamp(had.dot(n) - w.joints[j].one * (r.dot(n) - w.joints[j].drive), 0.0 - force * h, force * h)) } else {
-                    now = had.sub(r.mul(w.joints[j].one))
+                if how == .Hinge { now = n.mul(std.f32.clamp(had.dot(n) - t.one * (r.dot(n) - t.drive), 0.0 - force * h, force * h)) } else {
+                    now = had.sub(r.mul(t.one))
                     let s = now.size()
                     if s > force * h { now = now.mul(force * h / s) }
                 }
-                w.joints[j].rub = now
+                t.rub = now
                 w.spun(a, b, now.sub(had))
             }
-            let t = w.joints[j].angle + bent.dot(n)
-            if how == .Hinge || (how == .Ball && w.joints[j].most < 3.1) {
-                let (least, most) = (w.joints[j].least, w.joints[j].most)
+            let now_at = t.angle + bent.dot(n)
+            if how == .Hinge || (how == .Ball && t.most < 3.1) {
+                let (least, most) = (t.least, t.most)
                 // only when it may come there
-                if most < 1.0e8 && t > most - 0.3 {
-                    let had = w.joints[j].high
-                    let now = stopped(had, most - t, w.flux[a].spin().sub(w.flux[b].spin()).dot(n), w.joints[j].one, h, firm, pushes)
-                    w.joints[j].high = now
+                if most < 1.0e8 && now_at > most - 0.3 {
+                    let had = t.high
+                    let now = stopped(had, most - now_at, w.flux[a].spin().sub(w.flux[b].spin()).dot(n), t.one, h, firm, pushes)
+                    t.high = now
                     w.spun(a, b, n.mul(had - now))
-                } else { w.joints[j].high = 0.0 }
-                if how == .Hinge && least > -1.0e8 && t < least + 0.3 {
-                    let had = w.joints[j].low
-                    let now = stopped(had, t - least, w.flux[b].spin().sub(w.flux[a].spin()).dot(n), w.joints[j].one, h, firm, pushes)
-                    w.joints[j].low = now
+                } else { t.high = 0.0 }
+                if how == .Hinge && least > -1.0e8 && now_at < least + 0.3 {
+                    let had = t.low
+                    let now = stopped(had, now_at - least, w.flux[b].spin().sub(w.flux[a].spin()).dot(n), t.one, h, firm, pushes)
+                    t.low = now
                     w.spun(a, b, n.mul(now - had))
-                } else { w.joints[j].low = 0.0 }
+                } else { t.low = 0.0 }
             }
             if how == .Hold || how == .Hinge {
-                let r = w.flux[b].spin().sub(w.flux[a].spin()).add(w.joints[j].off.add(bent).mul(rate))
-                let had = w.joints[j].bend
+                let r = w.flux[b].spin().sub(w.flux[a].spin()).add(t.off.add(bent).mul(rate))
+                let had = t.bend
                 let p = v3(0.0, 0.0, 0.0)
-                if how == .Hold { p = times(undone(w.joints[j].bulk), r).mul(0.0 - scale).sub(had.mul(ease)) } else {
+                if how == .Hold { p = times(undone(t.bulk), r).mul(0.0 - scale).sub(had.mul(ease)) } else {
                     let u = square_of(n)
                     let v = n.cross(u)
-                    let (x, y) = (times(w.joints[j].bulk, u), times(w.joints[j].bulk, v))
+                    let (x, y) = (times(t.bulk, u), times(t.bulk, v))
                     let (k11, k12, k22) = (x.dot(u), x.dot(v), y.dot(v))
                     let det = scale / (k11 * k22 - k12 * k12)
                     let (e, f) = (r.dot(u), r.dot(v))
                     p = u.mul((k12 * f - k22 * e) * det - had.dot(u) * ease).add(v.mul((k12 * e - k11 * f) * det - had.dot(v) * ease))
                 }
-                w.joints[j].bend = had.add(p)
+                t.bend = had.add(p)
                 w.spun(a, b, p)
             }
         }
         // and the place itself
-        let (ra, rb) = (qa.rot(w.joints[j].ra), qb.rot(w.joints[j].rb))
-        let went = v3(fb.v[6] - fa.v[6], fb.v[7] - fa.v[7], fb.v[8] - fa.v[8]).add(rb.sub(w.joints[j].rb)).sub(ra.sub(w.joints[j].ra))
+        let (ra, rb) = (qa.rot(t.ra), qb.rot(t.rb))
+        let went = w.flux[b].went().sub(w.flux[a].went()).add(rb.sub(t.rb)).sub(ra.sub(t.ra))
         // pushed at the arms it began the step with, as what the bodies make of a push is also that of then: to mix the two would make speed out of nothing
-        let (ra, rb) = (w.joints[j].ra, w.joints[j].rb)
+        let (ra, rb) = (t.ra, t.rb)
         let speed = w.flux[b].speed().add(w.flux[b].spin().cross(rb)).sub(w.flux[a].speed()).sub(w.flux[a].spin().cross(ra))
         let p = v3(0.0, 0.0, 0.0)
         if how == .Rope {
-            let had = w.joints[j].high
-            let now = stopped(had, w.joints[j].long - w.joints[j].angle - went.dot(n), 0.0 - speed.dot(n), w.joints[j].one, h, firm, pushes)
-            w.joints[j].high = now
+            let had = t.high
+            let now = stopped(had, t.long - t.angle - went.dot(n), 0.0 - speed.dot(n), t.one, h, firm, pushes)
+            t.high = now
             p = n.mul(had - now)
-            if w.joints[j].breaks > 0.0 && now > w.joints[j].breaks * h { w.joints[j].broken = true }
+            if t.breaks > 0.0 && now > t.breaks * h { t.broken = true }
         } else {
-            let c = w.joints[j].gap.add(went)
+            let c = t.gap.add(went)
             let s = c.size() * rate
-            p = times(w.joints[j].point, speed.add(c.mul(if s > 8.0 { rate * 8.0 / s } else { rate }))).mul(0.0 - scale).sub(w.joints[j].pull.mul(ease))
-            w.joints[j].pull = w.joints[j].pull.add(p)
-            if w.joints[j].breaks > 0.0 && w.joints[j].pull.size() > w.joints[j].breaks * h { w.joints[j].broken = true }
+            p = times(t.point, speed.add(c.mul(if s > 8.0 { rate * 8.0 / s } else { rate }))).mul(0.0 - scale).sub(t.pull.mul(ease))
+            t.pull = t.pull.add(p)
+            if t.breaks > 0.0 && t.pull.size() > t.breaks * h { t.broken = true }
         }
         w.kick(a, p.mul(-1.0), ra)
         w.kick(b, p, rb)
-        if w.joints[j].broken {
-            w.joints[j].live = false
-            w.bound.take(pair_key(a.to_u32(), b.to_u32()))
-        }
-    }
 }
 /// The turn that takes up to this way, by the shortest road.
 pub fn up_to(way: V3) -> Turn {

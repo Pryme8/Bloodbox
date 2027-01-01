@@ -16,16 +16,55 @@ pub struct Solid { pub at: V3, pub turn: Turn = Turn { x: 0.0, y: 0.0, z: 0.0, w
 pub fn Solid.fixed(at: V3, form: Form, half: V3) -> Solid { Solid { at, form, half, weight: 0.0 } }
 pub fn Solid.loose(at: V3, form: Form, half: V3, weight: f32) -> Solid { Solid { at, form, half, weight } }
 
-/// What the solver writes, 16 numbers a body: speed, spin, how far it went and turned since the step began.
-@derive(Copy)
-pub struct Flux { v: [f32; 16] }
-pub const STILL_FLUX: Flux = Flux { v: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] }
+/// How a body moves, 16 numbers: speed, spin, how far it went and turned since the step began. Threads share them: no two write the same body at once, so reading and writing them costs no more than
+/// plain numbers do.
+pub struct Flux { priv v: [std.sync.Atomic<u32>; 16] }
+@inline(always)
+pub fn Flux.get(f: Flux, k: u64) -> f32 { std.f32.from_bits(f.v[k].load(std.sync.Ordering.Relaxed)) }
+@inline(always)
+pub fn Flux.set(f: Flux, k: u64, x: f32) { f.v[k].store(x.to_bits(), std.sync.Ordering.Relaxed) }
+@inline(always)
+pub fn Flux.add(f: Flux, k: u64, x: f32) { f.set(k, f.get(k) + x) }
+pub fn Flux.new() -> Flux {
+    let f = Flux { v: [nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought()] }
+    f.set(12, 1.0)
+    f
+}
+fn nought() -> std.sync.Atomic<u32> { std.sync.Atomic.new(0u32) }
+/// Gives it a speed and a spin, and forgets where it has been.
+pub fn Flux.begin(f: Flux, v: V3, s: V3) {
+    f.set(0, v.x)
+    f.set(1, v.y)
+    f.set(2, v.z)
+    f.set(3, s.x)
+    f.set(4, s.y)
+    f.set(5, s.z)
+    for k in 6u64..12 { f.set(k, 0.0) }
+    f.set(12, 1.0)
+}
+@inline(always)
+pub fn Flux.speed(f: Flux) -> V3 { v3(f.get(0), f.get(1), f.get(2)) }
+@inline(always)
+pub fn Flux.spin(f: Flux) -> V3 { v3(f.get(3), f.get(4), f.get(5)) }
+@inline(always)
+pub fn Flux.went(f: Flux) -> V3 { v3(f.get(6), f.get(7), f.get(8)) }
+@inline(always)
+pub fn Flux.turned(f: Flux) -> Turn { Turn { x: f.get(9), y: f.get(10), z: f.get(11), w: f.get(12) } }
+/// How hard a contact pressed at each of its places, rubbed along x, y and z, and twisted: what the next step begins with.
+pub struct Echo { priv v: [std.sync.Atomic<u32>; 8] }
+pub fn Echo.new() -> Echo {
+    Echo { v: [nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought()] }
+}
+@inline(always)
+pub fn Echo.get(e: Echo, k: u64) -> f32 { std.f32.from_bits(e.v[k].load(std.sync.Ordering.Relaxed)) }
+@inline(always)
+pub fn Echo.set(e: Echo, k: u64, x: f32) { e.v[k].store(x.to_bits(), std.sync.Ordering.Relaxed) }
 
 pub struct Mass { pub at: V3, pub turn: Turn, pub light: f32, pub ease: V3, pub bulk: [f32; 6], pub fall: f32, pub drag: f32, pub spin_drag: f32, pub reach: f32, pub quiet: f32, pub nap: u32, pub first: u32, pub alive: bool, pub hand: bool, pub joined: bool }
 /// One shape of a body. low, high: a box a little larger than it, that it may move about in before the tree must know.
 pub struct Part { pub body: u32, pub form: Form, pub at: V3, pub turn: Turn, pub half: V3, pub grip: f32, pub spring: f32, pub kin: u32, pub layer: u32, pub meets: u32, pub low: V3, pub high: V3, pub next: u32, pub leaf: u32, pub alive: bool }
-/// Two shapes near each other. on_a, on_b: up to four places, on each one's own body. out: from a to b, in a's space. push: how hard each place pressed.
-pub struct Touch { pub sa: u32, pub sb: u32, pub a: u32, pub b: u32, pub n: u32, pub out: V3, pub on_a: [V3; 4], pub on_b: [V3; 4], pub id: [u32; 4], pub push: [f32; 4], pub rub: V3, pub twist: f32, pub grip: f32, pub spring: f32, pub was_at: V3, pub was_turn: Turn, pub kept: bool, pub slot: u32, pub met: bool }
+/// Two shapes near each other. on_a, on_b: up to four places, on each one's own body. out: from a to b, in a's space. slot: where it is among the active ones, NONE while it rests.
+pub struct Touch { pub sa: u32, pub sb: u32, pub a: u32, pub b: u32, pub n: u32, pub out: V3, pub on_a: [V3; 4], pub on_b: [V3; 4], pub id: [u32; 4], pub grip: f32, pub spring: f32, pub was_at: V3, pub was_turn: Turn, pub kept: bool, pub slot: u32, pub met: bool, pub news: u32 }
 /// Something struck something harder than `World.loud`.
 @derive(Copy)
 pub struct Blow { pub a: u32, pub b: u32, pub at: V3, pub speed: f32 }
@@ -35,7 +74,7 @@ pub struct World {
     pub pull: V3, pub steps: u32, pub loud: f32, pub blows: Vec<Blow>, pub mass: Vec<Mass>, pub flux: Vec<Flux>, pub parts: Vec<Part>, pub touches: Vec<Touch>, pub awake: Vec<u32>, pub active: Vec<u32>
     pub joints: Vec<Tether>, pub groups: Vec<Nap>, pub count: u32, pub sleeps: bool, pub clock: [u64; 8]
     priv free_body: Vec<u32>, priv free_part: Vec<u32>, priv free_touch: Vec<u32>, priv free_nap: Vec<u32>, priv pairs: PairSet, priv bound: PairSet, priv still: Hedge, priv moving: Hedge, priv stirred: Vec<u32>
-    priv colours: Vec<Vec<u32>>, priv used: Vec<u32>, priv presses: Vec<Press>, priv runs: Vec<[u32; 2]>, priv roots: Vec<u32>, pub springs: Vec<(u32, u32, f32)>
+    priv colours: Vec<Vec<u32>>, priv used: Vec<u32>, priv crews: Vec<Crew>, priv heard: Heard, pub ties: bool, pub echoes: Vec<Echo>, priv roots: Vec<u32>, pub springs: Vec<(u32, u32, f32)>
 }
 /// A group at rest: what wakes together.
 pub struct Nap { pub bodies: Vec<u32>, pub touches: Vec<u32> }
@@ -44,17 +83,18 @@ pub struct Nap { pub bodies: Vec<u32>, pub touches: Vec<u32> }
 pub const NEAR: f32 = 0.02
 pub const SLACK: f32 = 0.005
 const COLOURS: u64 = 28
+const LAST_COLOUR: u64 = 27
 
 pub fn World.new() -> World {
     let w = World {
         pull: v3(0.0, -9.81, 0.0), steps: 4, loud: 1.0, blows: [], mass: [], flux: [], parts: [], touches: [], awake: [], active: [], joints: [], groups: [], count: 0, sleeps: true, clock: [0; 8]
         free_body: [], free_part: [], free_touch: [], free_nap: [], pairs: PairSet.new(), bound: PairSet.new(), still: Hedge.new(), moving: Hedge.new(), stirred: []
-        colours: [], used: [], presses: [], runs: [], roots: [], springs: []
+        colours: [], used: [], crews: [], heard: Heard.new(), ties: false, echoes: [], roots: [], springs: []
     }
     for _ in 0..COLOURS { w.colours.push([]) }
     // number 0 is the world itself: it holds joints, and fills the places of eight that are left over
     w.mass.push(Mass { at: v3(0.0, 0.0, 0.0), turn: NO_TURN, light: 0.0, ease: v3(0.0, 0.0, 0.0), bulk: [0.0; 6], fall: 0.0, drag: 0.0, spin_drag: 0.0, reach: 0.0, quiet: 0.0, nap: NONE, first: NONE, alive: true, hand: false, joined: false })
-    w.flux.push(STILL_FLUX)
+    w.flux.push(Flux.new())
     w
 }
 
@@ -90,10 +130,10 @@ pub fn World.add(mut w: World, s: Solid) -> u32 {
     let b = w.free_body.pop() ?? w.mass.len().to_u32()
     if b.to_u64() == w.mass.len() {
         w.mass.push(m)
-        w.flux.push(STILL_FLUX)
+        w.flux.push(Flux.new())
     } else {
         w.mass[b.to_u64()] = m
-        w.flux[b.to_u64()] = STILL_FLUX
+        w.flux[b.to_u64()].begin(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0))
     }
     w.mass[b.to_u64()].weigh()
     let _ = w.part(b, s, v3(0.0, 0.0, 0.0), NO_TURN)
@@ -145,17 +185,17 @@ pub fn World.remove(mut w: World, b: u32) requires b.to_u64() < w.mass.len() && 
     w.mass[i].alive = false
     w.mass[i].light = 0.0
     w.mass[i].first = NONE
-    w.flux[i] = STILL_FLUX
+    w.flux[i].begin(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0))
     w.free_body.push(b)
     w.count -= 1
 }
 
 pub fn World.place(w: World, b: u32) -> Pose requires b.to_u64() < w.mass.len() { Pose { at: w.mass[b.to_u64()].at, turn: w.mass[b.to_u64()].turn } }
-pub fn World.speed(w: World, b: u32) -> V3 requires b.to_u64() < w.mass.len() { v3(w.flux[b.to_u64()].v[0], w.flux[b.to_u64()].v[1], w.flux[b.to_u64()].v[2]) }
-pub fn World.spin(w: World, b: u32) -> V3 requires b.to_u64() < w.mass.len() { v3(w.flux[b.to_u64()].v[3], w.flux[b.to_u64()].v[4], w.flux[b.to_u64()].v[5]) }
+pub fn World.speed(w: World, b: u32) -> V3 requires b.to_u64() < w.mass.len() { w.flux[b.to_u64()].speed() }
+pub fn World.spin(w: World, b: u32) -> V3 requires b.to_u64() < w.mass.len() { w.flux[b.to_u64()].spin() }
 pub fn World.set_speed(mut w: World, b: u32, speed: V3, spin: V3) requires b.to_u64() < w.mass.len() && b > 0 {
     w.wake(b)
-    w.flux[b.to_u64()].v = [speed.x, speed.y, speed.z, spin.x, spin.y, spin.z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    w.flux[b.to_u64()].begin(speed, spin)
 }
 /// A blow at a place in the world, kilogram metres a second.
 pub fn World.strike(mut w: World, b: u32, at: V3, blow: V3) requires b.to_u64() < w.mass.len() && b > 0 {
@@ -203,7 +243,7 @@ pub fn World.carry(mut w: World, b: u32, at: V3, turn: Turn, dt: f32) requires b
             k = w.parts[k.to_u64()].next
         }
     }
-    w.flux[i].v = [v.x, v.y, v.z, s.x, s.y, s.z, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    w.flux[i].begin(v, s)
     if v.dot(v) + s.dot(s) > 1.0e-8 { w.rouse(i) }
 }
 
@@ -217,18 +257,17 @@ pub fn Mass.weigh(mut m: Mass) {
 pub fn times(m: [f32; 6], p: V3) -> V3 { v3(m[0] * p.x + m[3] * p.y + m[4] * p.z, m[3] * p.x + m[1] * p.y + m[5] * p.z, m[4] * p.x + m[5] * p.y + m[2] * p.z) }
 
 /// Where a shape is and how large a box holds it, `ahead` metres of slack included.
-fn World.bounds(w: World, k: u64) -> (V3, V3) {
-    let b = w.parts[k].body.to_u64()
-    let mid = w.mass[b].at.add(w.mass[b].turn.rot(w.parts[k].at))
-    let h = w.parts[k].half
-    let e = match w.parts[k].form {
+fn Part.bounds(p: Part, m: Mass) -> (V3, V3) {
+    let mid = m.at.add(m.turn.rot(p.at))
+    let h = p.half
+    let e = match p.form {
         .Ball => v3(h.x, h.x, h.x)
         .Rod => {
-            let y = w.mass[b].turn.rot(w.parts[k].turn.rot(v3(0.0, h.y, 0.0)))
+            let y = m.turn.rot(p.turn.rot(v3(0.0, h.y, 0.0)))
             v3(y.x.abs() + h.x, y.y.abs() + h.x, y.z.abs() + h.x)
         }
         .Box => {
-            let q = w.mass[b].turn.after(w.parts[k].turn)
+            let q = m.turn.after(p.turn)
             let (x, y, z) = (q.rot(v3(h.x, 0.0, 0.0)), q.rot(v3(0.0, h.y, 0.0)), q.rot(v3(0.0, 0.0, h.z)))
             v3(x.x.abs() + y.x.abs() + z.x.abs(), x.y.abs() + y.y.abs() + z.y.abs(), x.z.abs() + y.z.abs() + z.z.abs())
         }
@@ -236,57 +275,59 @@ fn World.bounds(w: World, k: u64) -> (V3, V3) {
     (mid.sub(e), mid.add(e))
 }
 fn World.fatten(mut w: World, k: u64, dt: f32) {
-    let (low, high) = w.bounds(k)
     let b = w.parts[k].body.to_u64()
+    let (low, high) = w.parts[k].bounds(w.mass[b])
     let size = high.sub(low)
     let room = if w.mass[b].light > 0.0 || w.mass[b].hand { std.f32.min(0.05, 0.125 * std.f32.max(size.x, std.f32.max(size.y, size.z))) + NEAR } else { NEAR }
     let go = w.speed(w.parts[k].body).mul(dt)
     w.parts[k].low = v3(low.x - room + std.f32.min(go.x, 0.0), low.y - room + std.f32.min(go.y, 0.0), low.z - room + std.f32.min(go.z, 0.0))
     w.parts[k].high = v3(high.x + room + std.f32.max(go.x, 0.0), high.y + room + std.f32.max(go.y, 0.0), high.z + room + std.f32.max(go.z, 0.0))
 }
-/// After a body moved: has any shape of it left its box?
-fn World.follow(mut w: World, i: u64, dt: f32) {
-    let k = w.mass[i].first
-    let go = v3(w.flux[i].v[0], w.flux[i].v[1], w.flux[i].v[2]).mul(dt)
+/// Whether any shape of a body has left its box, or will by the next step.
+fn Mass.strayed(m: Mass, w: World, speed: V3, dt: f32) -> bool {
+    let k = m.first
+    let go = speed.mul(dt)
     while k != NONE {
         let q = k.to_u64()
-        let (low, high) = w.bounds(q)
+        let (low, high) = w.parts[q].bounds(m)
         let (a, b) = (w.parts[q].low, w.parts[q].high)
-        if low.x + std.f32.min(go.x, 0.0) < a.x || low.y + std.f32.min(go.y, 0.0) < a.y || low.z + std.f32.min(go.z, 0.0) < a.z || high.x + std.f32.max(go.x, 0.0) > b.x || high.y + std.f32.max(go.y, 0.0) > b.y || high.z + std.f32.max(go.z, 0.0) > b.z {
-            w.fatten(q, dt)
-            let (c, d) = (w.parts[q].low, w.parts[q].high)
-            if w.mass[i].light > 0.0 || w.mass[i].hand { w.moving.moved(k, c, d) } else { w.still.moved(k, c, d) }
-            w.stirred.push(k)
-        }
+        if low.x + std.f32.min(go.x, 0.0) < a.x || low.y + std.f32.min(go.y, 0.0) < a.y || low.z + std.f32.min(go.z, 0.0) < a.z || high.x + std.f32.max(go.x, 0.0) > b.x || high.y + std.f32.max(go.y, 0.0) > b.y || high.z + std.f32.max(go.z, 0.0) > b.z { return true }
+        k = w.parts[q].next
+    }
+    false
+}
+fn World.follow(mut w: World, i: u64, dt: f32) {
+    if !w.mass[i].strayed(w, w.flux[i].speed(), dt) { return }
+    let k = w.mass[i].first
+    while k != NONE {
+        let q = k.to_u64()
+        w.fatten(q, dt)
+        let (c, d) = (w.parts[q].low, w.parts[q].high)
+        if w.mass[i].light > 0.0 || w.mass[i].hand { w.moving.moved(k, c, d) } else { w.still.moved(k, c, d) }
+        w.stirred.push(k)
         k = w.parts[q].next
     }
 }
 
 // ---- who is near whom ----
 
-fn World.meet(mut w: World) {
-    w.still.ready()
-    w.moving.ready()
-    let found: Vec<u32> = []
-    for n in 0..w.stirred.len() {
-        let k = w.stirred[n]
-        let i = k.to_u64()
-        if !w.parts[i].alive { continue }
-        let (low, high) = (w.parts[i].low, w.parts[i].high)
-        let b = w.parts[i].body
-        found.clear()
-        w.moving.find(low, high, mut found)
-        if w.mass[b.to_u64()].light > 0.0 { w.still.find(low, high, mut found) }
-        for o in found {
-            let c = w.parts[o.to_u64()].body
-            if c == b || (w.mass[b.to_u64()].light == 0.0 && w.mass[c.to_u64()].light == 0.0) { continue }
-            if w.parts[i].kin != 0 && w.parts[i].kin == w.parts[o.to_u64()].kin { continue }
-            if w.parts[i].layer & w.parts[o.to_u64()].meets == 0 || w.parts[o.to_u64()].layer & w.parts[i].meets == 0 { continue }
-            if w.mass[b.to_u64()].joined && w.mass[c.to_u64()].joined && w.bound.has(pair_of(b, c)) { continue }
-            if w.pairs.put(pair_of(k, o)) { w.begin(std.num.min(k, o), std.num.max(k, o)) }
-        }
+/// What shape k may meet and has not met yet.
+fn World.seek(w: World, k: u32, mut found: Vec<u32>, mut out: Vec<[u32; 2]>) {
+    let i = k.to_u64()
+    if !w.parts[i].alive { return }
+    let (low, high) = (w.parts[i].low, w.parts[i].high)
+    let b = w.parts[i].body
+    found.clear()
+    w.moving.find(low, high, mut found)
+    if w.mass[b.to_u64()].light > 0.0 { w.still.find(low, high, mut found) }
+    for o in found {
+        let c = w.parts[o.to_u64()].body
+        if c == b || (w.mass[b.to_u64()].light == 0.0 && w.mass[c.to_u64()].light == 0.0) { continue }
+        if w.parts[i].kin != 0 && w.parts[i].kin == w.parts[o.to_u64()].kin { continue }
+        if w.parts[i].layer & w.parts[o.to_u64()].meets == 0 || w.parts[o.to_u64()].layer & w.parts[i].meets == 0 { continue }
+        if w.mass[b.to_u64()].joined && w.mass[c.to_u64()].joined && w.bound.has(pair_of(b, c)) { continue }
+        if !w.pairs.has(pair_of(k, o)) { out.push([std.num.min(k, o), std.num.max(k, o)]) }
     }
-    w.stirred.clear()
 }
 @inline
 fn pair_of(a: u32, b: u32) -> u64 { (std.num.min(a, b).to_u64() << 32) | std.num.max(a, b).to_u64() }
@@ -300,73 +341,95 @@ fn World.begin(mut w: World, ka: u32, kb: u32) {
     }
     let (i, j) = (sa.to_u64(), sb.to_u64())
     let zero = v3(0.0, 0.0, 0.0)
-    let t = Touch { sa, sb, a: w.parts[i].body, b: w.parts[j].body, n: 0, out: zero, on_a: [zero; 4], on_b: [zero; 4], id: [0; 4], push: [0.0; 4], rub: zero, twist: 0.0, grip: (w.parts[i].grip * w.parts[j].grip).sqrt(), spring: std.f32.max(w.parts[i].spring, w.parts[j].spring), was_at: zero, was_turn: NO_TURN, kept: false, slot: NONE, met: false }
+    let t = Touch { sa, sb, a: w.parts[i].body, b: w.parts[j].body, n: 0, out: zero, on_a: [zero; 4], on_b: [zero; 4], id: [0; 4], grip: (w.parts[i].grip * w.parts[j].grip).sqrt(), spring: std.f32.max(w.parts[i].spring, w.parts[j].spring), was_at: zero, was_turn: NO_TURN, kept: false, slot: w.active.len().to_u32(), met: false, news: 0 }
     let n = w.free_touch.pop() ?? w.touches.len().to_u32()
-    if n.to_u64() == w.touches.len() { w.touches.push(t) } else { w.touches[n.to_u64()] = t }
+    if n.to_u64() == w.touches.len() {
+        w.touches.push(t)
+        w.echoes.push(Echo.new())
+    } else { w.touches[n.to_u64()] = t }
+    for k in 0u64..8 { w.echoes[n.to_u64()].set(k, 0.0) }
     w.active.push(n)
 }
-/// Takes contact n of the active ones away.
-fn World.part_ways(mut w: World, n: u64) {
+/// Takes number n off the list of active contacts.
+fn World.idle(mut w: World, n: u64) {
     let t = w.active.swap_remove(n) ?? 0
+    w.touches[t.to_u64()].slot = NONE
+    if n < w.active.len() { w.touches[w.active[n].to_u64()].slot = n.to_u32() }
+}
+/// Ends contact n of the active ones.
+fn World.part_ways(mut w: World, n: u64) {
+    let t = w.active[n]
+    w.idle(n)
     w.pairs.take(pair_of(w.touches[t.to_u64()].sa, w.touches[t.to_u64()].sb))
     w.touches[t.to_u64()].n = 0
     w.free_touch.push(t)
 }
 
-/// The places where things touch, worked out anew only for pairs that moved against each other.
-fn World.feel(mut w: World, dt: f32) {
-    let n: u64 = 0
-    while n < w.active.len() {
-        let t = w.active[n].to_u64()
-        let (sa, sb) = (w.touches[t].sa.to_u64(), w.touches[t].sb.to_u64())
-        let (la, ha, lb, hb) = (w.parts[sa].low, w.parts[sa].high, w.parts[sb].low, w.parts[sb].high)
-        if la.x > hb.x || lb.x > ha.x || la.y > hb.y || lb.y > ha.y || la.z > hb.z || lb.z > ha.z {
-            w.part_ways(n)
-            continue
-        }
-        n += 1
-        let (a, b) = (w.touches[t].a.to_u64(), w.touches[t].b.to_u64())
-        let back = w.mass[a].turn.back()
-        let at = back.rot(w.mass[b].at.sub(w.mass[a].at))
-        let turn = back.after(w.mass[b].turn)
-        if w.touches[t].kept {
-            let small = std.f32.min(w.parts[sa].half.x, w.parts[sb].half.x)
-            let may = std.f32.min(if w.touches[t].n > 0 { 0.05 } else { NEAR }, small * 0.25)
-            let gone = at.sub(w.touches[t].was_at)
-            let q = w.touches[t].was_turn.back().after(turn)
-            let arc = 2.0 * std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z) * std.f32.max(if w.mass[a].light > 0.0 { w.mass[a].reach } else { 0.0 }, w.mass[b].reach)
-            if gone.size() + arc < may { continue }
-        }
-        let fast = w.speed(w.touches[t].b).sub(w.speed(w.touches[t].a)).size() * dt
-        let f = Meeting { n: 0, out: v3(0.0, 1.0, 0.0), on_a: [v3(0.0, 0.0, 0.0); 8], on_b: [v3(0.0, 0.0, 0.0); 8], id: [0; 8], gap: [0.0; 8] }
-        let p = Pose { turn, at }
-        let (pa, pb) = (Pose { turn: w.parts[sa].turn, at: w.parts[sa].at }, p.after(Pose { turn: w.parts[sb].turn, at: w.parts[sb].at }))
-        f.find(w.parts[sa].form, pa, w.parts[sa].half, w.parts[sb].form, pb, w.parts[sb].half, std.f32.max(NEAR, fast))
-        f.fewer()
-        let before = w.touches[t].n
-        let (ids, push) = (w.touches[t].id, w.touches[t].push)
-        w.touches[t].n = f.n
-        w.touches[t].out = f.out
-        let home = turn.back()
-        for i in 0..f.n.to_u64() {
-            w.touches[t].on_a[i] = f.on_a[i]
-            w.touches[t].on_b[i] = home.rot(f.on_b[i].sub(at))
-            w.touches[t].id[i] = f.id[i]
-            w.touches[t].push[i] = 0.0
-            for j in 0..before.to_u64() { if ids[j] == f.id[i] { w.touches[t].push[i] = push[j] } }
-        }
-        w.touches[t].was_at = at
-        w.touches[t].was_turn = turn
-        w.touches[t].kept = true
-        if f.n == 0 {
-            w.touches[t].rub = v3(0.0, 0.0, 0.0)
-            w.touches[t].twist = 0.0
-            w.touches[t].met = false
-        } else if before == 0 {
-            // what slept wakes
-            for s in [w.touches[t].a, w.touches[t].b] { if w.mass[s.to_u64()].nap != NONE { w.wake(s) } }
-        }
+const GONE: u32 = 1
+const BEGUN: u32 = 2
+/// The places where two things touch, worked out anew only if they moved against each other. Says in t.news if they are apart for good or have only now touched.
+fn Touch.feel(mut t: Touch, me: u32, w: World, heard: Heard, dt: f32) {
+    let (sa, sb) = (t.sa.to_u64(), t.sb.to_u64())
+    let (la, ha, lb, hb) = (w.parts[sa].low, w.parts[sa].high, w.parts[sb].low, w.parts[sb].high)
+    if la.x > hb.x || lb.x > ha.x || la.y > hb.y || lb.y > ha.y || la.z > hb.z || lb.z > ha.z {
+        t.news = GONE
+        heard.add(me)
+        return
     }
+    let (a, b) = (t.a.to_u64(), t.b.to_u64())
+    let back = w.mass[a].turn.back()
+    let at = back.rot(w.mass[b].at.sub(w.mass[a].at))
+    let turn = back.after(w.mass[b].turn)
+    if t.kept {
+        let small = std.f32.min(w.parts[sa].half.x, w.parts[sb].half.x)
+        let may = std.f32.min(if t.n > 0 { 0.05 } else { NEAR }, small * 0.25)
+        let gone = at.sub(t.was_at)
+        let q = t.was_turn.back().after(turn)
+        let arc = 2.0 * std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z) * std.f32.max(if w.mass[a].light > 0.0 { w.mass[a].reach } else { 0.0 }, w.mass[b].reach)
+        if gone.size() + arc < may { return }
+    }
+    let fast = w.flux[b].speed().sub(w.flux[a].speed()).size() * dt
+    let f = Meeting { n: 0, out: v3(0.0, 1.0, 0.0), on_a: [v3(0.0, 0.0, 0.0); 8], on_b: [v3(0.0, 0.0, 0.0); 8], id: [0; 8], gap: [0.0; 8] }
+    let p = Pose { turn, at }
+    let (pa, pb) = (Pose { turn: w.parts[sa].turn, at: w.parts[sa].at }, p.after(Pose { turn: w.parts[sb].turn, at: w.parts[sb].at }))
+    f.find(w.parts[sa].form, pa, w.parts[sa].half, w.parts[sb].form, pb, w.parts[sb].half, std.f32.max(NEAR, fast))
+    f.fewer()
+    let before = t.n
+    let e = w.echoes.view_of()[me.to_u64()..me.to_u64() + 1]
+    let (ids, push) = (t.id, [e[0].get(0), e[0].get(1), e[0].get(2), e[0].get(3)])
+    t.n = f.n
+    t.out = f.out
+    let home = turn.back()
+    for i in 0..f.n.to_u64() {
+        t.on_a[i] = f.on_a[i]
+        t.on_b[i] = home.rot(f.on_b[i].sub(at))
+        t.id[i] = f.id[i]
+        let had: f32 = 0.0
+        for j in 0..before.to_u64() { if ids[j] == f.id[i] { had = push[j] } }
+        e[0].set(i, had)
+    }
+    t.was_at = at
+    t.was_turn = turn
+    t.kept = true
+    if f.n == 0 {
+        for k in 4u64..8 { e[0].set(k, 0.0) }
+        t.met = false
+    } else if before == 0 {
+        t.news = BEGUN
+        heard.add(me)
+    }
+}
+/// What came of feeling contact number t.
+fn World.hear(mut w: World, t: u32) {
+    let i = t.to_u64()
+    let news = w.touches[i].news
+    w.touches[i].news = 0
+    if news == GONE {
+        w.part_ways(w.touches[i].slot.to_u64())
+        return
+    }
+    // what slept wakes
+    for s in [w.touches[i].a, w.touches[i].b] { if w.mass[s.to_u64()].nap != NONE { w.wake(s) } }
 }
 
 // ---- rest ----
@@ -382,7 +445,10 @@ pub fn World.wake(mut w: World, b: u32) requires b.to_u64() < w.mass.len() {
         w.mass[i.to_u64()].quiet = 0.0
         w.awake.push(i)
     }
-    for t in touches { w.active.push(t) }
+    for t in touches {
+        w.touches[t.to_u64()].slot = w.active.len().to_u32()
+        w.active.push(t)
+    }
     w.free_nap.push(g)
 }
 pub fn World.asleep(w: World, b: u32) -> bool requires b.to_u64() < w.mass.len() { w.mass[b.to_u64()].nap != NONE }
@@ -447,7 +513,7 @@ fn World.settle(mut w: World) {
         }
         w.groups[group[r].to_u64()].bodies.push(b)
         w.mass[b.to_u64()].nap = group[r]
-        w.flux[b.to_u64()] = STILL_FLUX
+        w.flux[b.to_u64()].begin(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 0.0))
         let _ = w.awake.swap_remove(n) ?? 0
     }
     n = 0
@@ -460,104 +526,11 @@ fn World.settle(mut w: World) {
             continue
         }
         w.groups[g.to_u64()].touches.push(t)
-        let _ = w.active.swap_remove(n) ?? 0
+        w.idle(n)
     }
 }
 
-// ---- a step ----
-
-pub fn World.step(mut w: World, dt: f32) {
-    if dt <= 0.0 { return }
-    w.blows.clear()
-    let t = std.perf.now_ns()
-    w.meet()
-    t = w.tick(0, t)
-    w.feel(dt)
-    t = w.tick(1, t)
-    let h = dt / w.steps.to_f32()
-    w.colour()
-    t = w.tick(2, t)
-    w.prepare(h)
-    for j in 0..w.joints.len() { w.tie_ready(j, h) }
-    t = w.tick(3, t)
-    for _ in 0..w.steps {
-        for b in w.awake { w.flux[b.to_u64()].hurry(w.mass[b.to_u64()], w.pull, h) }
-        w.tie_warm()
-        w.press(0, h)
-        t = w.tick(4, t)
-        w.tie_solve(h, true)
-        w.press(1, h)
-        for b in w.awake { w.flux[b.to_u64()].go(h, dt) }
-        t = w.tick(5, t)
-        w.tie_solve(h, false)
-        w.press(2, h)
-        t = w.tick(6, t)
-    }
-    w.rebound()
-    w.keep()
-    w.arrive(dt)
-    if w.sleeps { w.settle() }
-    let _ = w.tick(7, t)
-}
-@inline
-fn World.tick(mut w: World, i: u64, from: u64) -> u64 {
-    let t = std.perf.now_ns()
-    w.clock[i] += t - from
-    t
-}
-@inline
-fn Flux.hurry(mut f: Flux, m: Mass, pull: V3, h: f32) {
-    if m.light == 0.0 { return }
-    let (k, s) = (1.0 / (1.0 + h * m.drag), 1.0 / (1.0 + h * m.spin_drag))
-    f.v[0] = f.v[0] * k + pull.x * m.fall * h
-    f.v[1] = f.v[1] * k + pull.y * m.fall * h
-    f.v[2] = f.v[2] * k + pull.z * m.fall * h
-    f.v[3] *= s
-    f.v[4] *= s
-    f.v[5] *= s
-}
-@inline
-fn Flux.go(mut f: Flux, h: f32, dt: f32) {
-    let v = f.v
-    let fast = v[0] * v[0] + v[1] * v[1] + v[2] * v[2]
-    if fast > 160000.0 {
-        let k = 400.0 / fast.sqrt()
-        for i in 0u64..3 { v[i] *= k }
-    }
-    let round = v[3] * v[3] + v[4] * v[4] + v[5] * v[5]
-    // no more than an eighth of a turn in one picture
-    if round * dt * dt > 0.6168 {
-        let k = 0.785398 / (dt * round.sqrt())
-        for i in 3u64..6 { v[i] *= k }
-    }
-    for i in 0u64..3 { v[6 + i] += v[i] * h }
-    let (x, y, z) = (v[3] * h * 0.5, v[4] * h * 0.5, v[5] * h * 0.5)
-    let (a, b, c, d) = (v[9] + x * v[12] + y * v[11] - z * v[10], v[10] - x * v[11] + y * v[12] + z * v[9], v[11] + x * v[10] - y * v[9] + z * v[12], v[12] - x * v[9] - y * v[10] - z * v[11])
-    let l = 1.0 / std.f32.sqrt(a * a + b * b + c * c + d * d)
-    v[9] = a * l
-    v[10] = b * l
-    v[11] = c * l
-    v[12] = d * l
-    f.v = v
-}
-/// Puts every body where it came to, and sees how quiet it is.
-fn World.arrive(mut w: World, dt: f32) {
-    for n in 0..w.awake.len() {
-        let i = w.awake[n].to_u64()
-        let v = w.flux[i].v
-        w.mass[i].at = v3(w.mass[i].at.x + v[6], w.mass[i].at.y + v[7], w.mass[i].at.z + v[8])
-        let q = Turn { x: v[9], y: v[10], z: v[11], w: v[12] }.after(w.mass[i].turn)
-        let l = 1.0 / std.f32.sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w)
-        w.mass[i].turn = Turn { x: q.x * l, y: q.y * l, z: q.z * l, w: q.w * l }
-        for k in 6u64..12 { w.flux[i].v[k] = 0.0 }
-        w.flux[i].v[12] = 1.0
-        if w.mass[i].light > 0.0 { w.mass[i].weigh() }
-        let fast = std.f32.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) + std.f32.sqrt(v[3] * v[3] + v[4] * v[4] + v[5] * v[5]) * w.mass[i].reach
-        w.mass[i].quiet = if fast < 0.05 { w.mass[i].quiet + dt } else { 0.0 }
-        w.follow(i, dt)
-        if w.mass[i].hand { for k in 0u64..6 { w.flux[i].v[k] = 0.0 } }
-    }
-}
+// ---- asking ----
 
 /// What a line meets first: the body, how far along, and which way the surface looks. `way` is one metre long. meets: the layers it can hit.
 pub fn World.first(w: World, from: V3, way: V3, far: f32, meets: u32) -> Option<Met> {

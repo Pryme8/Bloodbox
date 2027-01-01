@@ -38,12 +38,15 @@ fn lay(name: str) -> (bloodbox.World, u64) {
     } }
     (w, 100)
 }
-pub fn main() needs { std.sys.Stdio, std.sys.Env } {
+pub fn main() needs { std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } { for workers in [1u64, 4, 6, 8] { all_of(workers) } }
+}
+fn all_of(workers: u64) needs { std.sys.Stdio, std.tasks.Tasks } {
     let names = ["large", "many", "rain", "joints"]
     for name in names {
         let (w, steps) = lay(name)
         let from = std.perf.now_ns()
-        for _ in 0..steps { w.step(1.0 / 60.0) }
+        for _ in 0..steps { w.step_on(1.0 / 60.0, workers) }
         let parts = ""
         for i in 0..w.clock.len() { parts.push("${w.clock[i].to_f64() / 1.0e6 / steps.to_f64()} ") }
         let ms = (std.perf.now_ns() - from).to_f64() / 1.0e6
@@ -53,6 +56,6 @@ pub fn main() needs { std.sys.Stdio, std.sys.Env } {
             low = std.f32.min(low, w.place(b).at.y)
             fast = std.f32.max(fast, w.speed(b).size())
         }
-        std.sys.Stdio.eprintln("$name: ${w.count} bodies, ${w.active.len()} contacts, ${ms / steps.to_f64()} ms a step; highest $top, lowest $low, fastest $fast\n    near, feel, colour, pack, warm, solve, relax, rest: $parts")
+        std.sys.Stdio.eprintln("$workers, $name: ${w.count} bodies, ${w.active.len()} contacts, ${ms / steps.to_f64()} ms a step; highest $top, lowest $low, fastest $fast\n    near, feel, colour, solve, arrive, rest: $parts")
     }
 }
