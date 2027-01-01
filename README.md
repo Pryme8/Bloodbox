@@ -1,8 +1,8 @@
 # Bloodbox
 
-3D physics in [Blood](https://github.com/anomalyco/blood): boxes, balls and rods that fall, pile up, knock into each other and come to rest, joined by ropes, hinges and chains. The design is learnt from Erin Catto's [Box3D](https://github.com/erincatto/box3d) (MIT); the code is Blood's own. Made beside [BloodOfBabylon](https://github.com/Pryme8/BloodOfBabylon), and needs nothing from it.
+3D physics in [Blood](https://github.com/anomalyco/blood): boxes, balls, rods, hulls and triangle ground; joints with springs and motors, chains, wheels; gates, sweeps, and someone who walks. On one thread or several. The design is learnt from Erin Catto's [Box3D](https://github.com/erincatto/box3d) (MIT); the code is Blood's own. Made beside [BloodOfBabylon](https://github.com/Pryme8/BloodOfBabylon), and needs nothing from it.
 
-**This is early.** It is hours old. See [what is there and what is not](PARITY.md).
+**This is early**: a day old. See [what is there and what is not](PARITY.md).
 
 ```blood
 let w = bloodbox.World.new()
@@ -18,18 +18,27 @@ Put it in your `package.blood`:
 Dep { name: "bloodbox", source: .Git { url: "https://github.com/Pryme8/Bloodbox.git", branch: "main", path: "bloodbox" } }
 ```
 
+On several threads, provide `std.tasks.PoolTasks` where the program begins and call `w.step_on(1.0 / 60.0, 4)`. The numbers come out the same on one thread as on eight.
+
 ## How fast
 
-Milliseconds a step, one thread, Ryzen 9 5900X, no sleeping. The scenes are those of Box3D's own benchmark, which was built with Visual Studio 2022, Release, AVX2.
+Milliseconds a step, lower is better; the quickest of three runs, the two engines taking turns, on a Ryzen 9 5900X without sleeping. The scenes are those of Box3D's own benchmark (commit 804557e, Visual Studio 2022, Release, AVX2). Another program was using about five of the twelve cores at the time, so take these as a comparison and not as the best either can do.
 
-| | bodies | contacts | Bloodbox | Box3D |
-|---|---|---|---|---|
-| Large pyramid | 5,050 | 14,950 | 6.3 | 6.8 to 8.4 |
-| Many pyramids | 10,780 | 28,420 | 15.9 | 18.1 to 19.2 |
+| | Threads | Bloodbox | Box3D |
+|---|---|---|---|
+| Large pyramid: 5,050 boxes, 14,950 contacts | 1 | 7.6 | 7.2 |
+| | 4 | 2.6 | 2.4 |
+| | 8 | 2.1 | 2.6 |
+| Many pyramids: 10,780 boxes, 28,420 contacts | 1 | 17.2 | 17.5 |
+| | 4 | 6.1 | 7.3 |
+| | 8 | 4.5 | 5.1 |
+| Joint grid: 10,000 balls, 19,800 joints | 1 | 15.8 | 20.8 |
+| | 4 | 4.8 | 5.9 |
+| | 8 | 4.1 | 4.4 |
 
-Box3D also runs on many threads (1.8 ms for the large pyramid on six). Bloodbox does not yet, so there it is far behind.
+So about level, a little ahead in most. Box3D's other scenes have not been compared.
 
-`blood build race.main --release -o build/race.exe`, then run it, for the figures; `blood test --release` for the tests.
+`blood build race.main --release -o build/race.exe`, then `build/race.exe 8 large`, for the figures; `blood test --release` for the tests.
 
 ## How it works
 

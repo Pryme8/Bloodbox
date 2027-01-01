@@ -65,6 +65,7 @@ pub fn World.join(mut w: World, how: Joins, a: u32, b: u32, at: V3, way: V3) -> 
 pub fn pair_key(a: u32, b: u32) -> u64 { (std.num.min(a, b).to_u64() << 32) | std.num.max(a, b).to_u64() }
 /// Gives a joint a colour that none of its bodies' other joints has.
 fn World.knot(mut w: World, j: u32) {
+    w.knots.reserve(LAST_COLOUR + 1)
     while w.knots.len() <= LAST_COLOUR { w.knots.push([]) }
     let (a, b) = (w.joints[j.to_u64()].a.to_u64(), w.joints[j.to_u64()].b.to_u64())
     let c = ((if w.mass[a].light > 0.0 { w.mass[a].knots } else { 0 }) | (if w.mass[b].light > 0.0 { w.mass[b].knots } else { 0 })) ^ 0xffff_ffff
@@ -134,8 +135,10 @@ pub fn World.wheel(mut w: World, car: u32, wheel: u32, up: V3, axle: V3, play: f
     let at = w.stand(wheel).at
     let hub = w.add(Solid { meets: 0, ..Solid.loose(at, .Ball, v3(0.15, 0.15, 0.15), 0.5 / std.f32.max(w.mass[wheel.to_u64()].light, 1.0e-6)) })
     let s = w.slide(car, hub, at, up, 0.0 - play, play)
-    w.joints[s].hertz = hertz
-    w.joints[s].damp = 0.7
+    // it carries a quarter of the car, and not just its hub
+    let k = std.f32.sqrt(0.25 * (w.mass[hub.to_u64()].light + w.mass[car.to_u64()].light) / std.f32.max(w.mass[car.to_u64()].light, 1.0e-6))
+    w.joints[s].hertz = hertz * k
+    w.joints[s].damp = 0.7 * k
     let h = w.hinge(hub, wheel, at, axle, -1.0e9, 1.0e9)
     let _ = w.bound.put(pair_key(car, wheel))
     w.mass[wheel.to_u64()].joined = true

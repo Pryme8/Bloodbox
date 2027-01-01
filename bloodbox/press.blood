@@ -25,7 +25,6 @@ priv fn Eight.turned(a: Eight, q: Eight, w: simd<f32, 8>) -> Eight {
 }
 
 /// What eight bodies do now.
-@derive(Copy)
 priv struct Doing { v: Eight, w: Eight, at: Eight, q: Eight, qw: simd<f32, 8> }
 pub struct PressSpot { ra: Eight, rb: Eight, gap: simd<f32, 8>, mass: simd<f32, 8>, push: simd<f32, 8>, lever: simd<f32, 8> }
 /// Eight contacts. who: their numbers, NONE for a place that is left over.
@@ -105,6 +104,7 @@ priv fn Eight.square(n: Eight) -> Eight {
 }
 
 /// Up to eight contacts of colour c, side by side.
+@inline(never)
 pub fn World.pack(w: World, c: u64, from: u64, count: u64, soft: [f32; 3], firm: [f32; 3]) -> Press {
     let l = Loom { v: [[0.0; 8]; 72] }
     let (who, ia, ib) = ([NONE; 8], [0u32; 8], [0u32; 8])
@@ -226,6 +226,7 @@ priv fn scatter(flux: [Flux], i: [u32; 8], light: simd<f32, 8>, v: Eight, w: Eig
 }
 
 /// Gives every contact the push it had.
+@inline(never)
 pub fn Press.warm(p: Press, flux: [Flux]) {
     let (a, b) = (gather(flux, p.a), gather(flux, p.b))
     let (va, wa, vb, wb) = (a.v, a.w, b.v, b.w)
@@ -237,7 +238,7 @@ pub fn Press.warm(p: Press, flux: [Flux]) {
         wb = wb.add(heavy(p.ib, p.spots[i].rb.cross(q)))
     }
     let q = p.t.by(p.rub[0]).add(p.u.by(p.rub[1]))
-    let s = p.n.by(p.twist)
+    let s = if p.extra { p.n.by(p.twist).add(p.rolled) } else { p.n.by(p.twist) }
     va = va.sub(q.by(p.ma))
     wa = wa.sub(heavy(p.ia, p.ca.cross(q).add(s)))
     vb = vb.add(q.by(p.mb))
@@ -246,6 +247,7 @@ pub fn Press.warm(p: Press, flux: [Flux]) {
     scatter(flux, p.b, p.mb, vb, wb)
 }
 /// pushes: lets what is too deep come out. Without, it is solved so that coming out leaves no speed behind.
+@inline(never)
 pub fn Press.solve(mut p: Press, flux: [Flux], rate: f32, pushes: bool) {
     let (a, b) = (gather(flux, p.a), gather(flux, p.b))
     let (va, wa, vb, wb) = (a.v, a.w, b.v, b.w)

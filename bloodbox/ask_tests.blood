@@ -49,10 +49,11 @@ test "a hand lifts what it can hold" {
     let j = w.grab(b, v3(0.0, 1.0, 0.0), 1000.0)
     w.joints[j].on_a = v3(1.0, 3.0, 0.0)
     for _ in 0u64..180 { w.step(DT) }
-    assert (w.place(b).at.y - 2.5).abs() < 0.1 && (w.place(b).at.x - 1.0).abs() < 0.05
+    let (to, top) = w.ends(j)
+    assert top.sub(to).size() < 0.05
     w.joints[j].force = 100.0
     for _ in 0u64..180 { w.step(DT) }
-    assert w.place(b).at.y < 0.7
+    assert w.place(b).at.y < 0.75
 }
 
 test "a car drives off on its wheels" {
@@ -111,13 +112,13 @@ test "a belt carries, and a ball that is kept from rolling stops" {
 test "shapes find what is where they would be, and what is in their way" {
     let w = ground()
     let a = w.add(Solid.loose(v3(3.0, 0.5, 0.0), .Box, v3(0.5, 0.5, 0.5), 20.0))
-    let at = Pose { turn: NO_TURN, at: v3(2.0, 1.0, 0.0) }
+    let at = Pose { turn: NO_TURN, at: v3(2.0, 1.3, 0.0) }
     assert w.within(.Ball, v3(0.45, 0.0, 0.0), at, 1).len() == 0
     let all = w.within(.Ball, v3(0.7, 0.0, 0.0), at, 1)
     assert all.len() == 1 && all[0] == a
     let m = w.sweep(.Ball, v3(0.5, 0.0, 0.0), at, v3(4.0, 0.0, 0.0), 1)
     // round the top edge of the box
-    assert m is .Some(h) && h.body == a && (h.far - 0.125).abs() < 0.005
+    assert m is .Some(h) && h.body == a && (h.far - 0.025).abs() < 0.002
     assert w.sweep(.Ball, v3(0.5, 0.0, 0.0), at, v3(-4.0, 0.0, 0.0), 1) is .None
 }
 

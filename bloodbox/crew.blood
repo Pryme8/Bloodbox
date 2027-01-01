@@ -33,7 +33,10 @@ fn Bell.wait(b: Bell, mut round: u64, workers: u64) {
     while b.n.load(std.sync.Ordering.Acquire) < round {}
 }
 
-fn World.crew_up(mut w: World, workers: u64) { while w.crews.len() < workers { w.crews.push(Crew { found: [], pairs: [], presses: [], runs: [], joints: [], reins: [] }) } }
+fn World.crew_up(mut w: World, workers: u64) {
+    w.crews.reserve(workers)
+    while w.crews.len() < workers { w.crews.push(Crew { found: [], pairs: [], presses: [], runs: [], joints: [], reins: [] }) }
+}
 @inline
 fn World.tick(mut w: World, i: u64, from: u64) -> u64 {
     let t = std.perf.now_ns()

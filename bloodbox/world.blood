@@ -642,11 +642,7 @@ fn World.unite(mut w: World, a: u32, b: u32) {
 }
 /// Puts whole groups to rest in which nothing has moved for half a second.
 fn World.settle(mut w: World) {
-    let any = false
-    for b in w.awake { if w.mass[b.to_u64()].quiet >= 0.5 && w.mass[b.to_u64()].light > 0.0 {
-        any = true
-        break
-    } }
+    let any = for b in w.awake { if w.mass[b.to_u64()].quiet >= 0.5 && w.mass[b.to_u64()].light > 0.0 { break true } } else { false }
     if !any { return }
     w.roots.reserve(w.mass.len())
     while w.roots.len() < w.mass.len() { w.roots.push(0) }

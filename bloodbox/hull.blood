@@ -251,6 +251,7 @@ fn Core.farthest(c: Core, way: V3) -> u64 {
     at
 }
 /// How near two cores are, and where on each: 0 apart if one reaches into the other. After Gilbert, Johnson and Keerthi (1988).
+@derive(Copy)
 pub struct Near { pub far: f32, pub a: V3, pub b: V3 }
 pub fn Core.near(a: Core, b: Core) -> Near {
     // corners of the difference, which of a and b each came from, and how much each counts

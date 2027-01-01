@@ -72,6 +72,7 @@ pub fn World.sweep(mut w: World, form: Form, half: V3, at: Pose, go: V3, meets: 
     if best.body == NONE { .None } else { .Some(best) }
 }
 /// Where someone came to, and what they stand on: NONE in the air. up: which way the ground looks.
+@derive(Copy)
 pub struct Walked { pub at: V3, pub on: u32, pub up: V3 }
 /// Moves an upright rod, `tall` from the ground to its top and `wide` from its middle to its side, its foot at `foot`: along walls, up steps no higher than `step`, and not up slopes whose up.y is less
 /// than `steep`. It pushes nothing and is itself no body: give it a layer of things it should go through.
@@ -88,7 +89,10 @@ pub fn World.walk(mut w: World, foot: V3, tall: f32, wide: f32, go: V3, step: f3
         let over = w.slip(from.add(v3(0.0, up, 0.0)), half, flat, steep, meets)
         if w.sweep(.Rod, half, Pose { turn: NO_TURN, at: over }, v3(0.0, 0.0 - up, 0.0), meets) is .Some(d) {
             let to = over.sub(v3(0.0, up * d.far, 0.0))
-            if d.out.y >= steep && v3(to.x - from.x, 0.0, to.z - from.z).size() > v3(at.x - from.x, 0.0, at.z - from.z).size() + 1.0e-4 { at = to }
+            // its round end may hang on the edge: what counts is what it would stand on a little further on
+            let on = over.add(flat.mul(wide / flat.size()))
+            let firm = d.out.y >= steep || w.treads(on, half.y + wide + step, steep, meets)
+            if firm && v3(to.x - from.x, 0.0, to.z - from.z).size() > v3(at.x - from.x, 0.0, at.z - from.z).size() + 1.0e-4 { at = to }
         }
     }
     if go.y > 0.0 {
@@ -99,11 +103,18 @@ pub fn World.walk(mut w: World, foot: V3, tall: f32, wide: f32, go: V3, step: f3
     if w.sweep(.Rod, half, Pose { turn: NO_TURN, at }, v3(0.0, 0.0 - down, 0.0), meets) is .Some(d) {
         at = at.sub(v3(0.0, std.f32.min(down * d.far, 0.0 - go.y), 0.0))
         if d.out.y >= steep { return Walked { at: at.sub(mid), on: d.body, up: d.out } }
+        // on an edge, with ground not far below
+        if w.treads(at, half.y + wide + step + 0.05, steep, meets) { return Walked { at: at.sub(mid), on: d.body, up: v3(0.0, 1.0, 0.0) } }
         // too steep to stand on: it slides off
         at = w.slip(at, half, v3(d.out.x, 0.0, d.out.z).mul(down * 0.7), 0.0, meets)
         return Walked { at: at.sub(mid), on: NONE, up: d.out }
     }
     Walked { at: at.add(v3(0.0, std.f32.min(go.y, 0.0), 0.0)).sub(mid), on: NONE, up: v3(0.0, 1.0, 0.0) }
+}
+/// Whether there is ground to stand on straight below.
+fn World.treads(w: World, at: V3, far: f32, steep: f32, meets: u32) -> bool {
+    let m = w.first(at, v3(0.0, -1.0, 0.0), far, meets)
+    if m is .Some(h) { h.out.y >= steep } else { false }
 }
 fn at_most(m: Option<Met>, all: f32) -> f32 { if m is .Some(h) { std.f32.max(all * h.far - 0.001, 0.0) } else { all } }
 /// Goes as far as it can, and along what it meets.
