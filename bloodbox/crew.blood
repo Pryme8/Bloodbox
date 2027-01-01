@@ -3,7 +3,7 @@
 namespace bloodbox
 
 /// What one worker has to itself. runs: for each colour, which of its presses, from and to.
-pub struct Crew { priv found: Vec<u32>, priv pairs: Vec<[u32; 2]>, priv presses: Vec<Press>, priv runs: Vec<[u32; 2]>, priv joints: Vec<Tether> }
+pub struct Crew { priv found: Vec<u32>, priv pairs: Vec<[u32; 2]>, priv presses: Vec<Press>, priv runs: Vec<[u32; 2]>, priv joints: Vec<Tether>, priv reins: Vec<[u32; 2]> }
 /// Numbers that any worker may add to.
 pub struct Heard { priv n: std.sync.Atomic<u64>, priv v: Vec<std.sync.Atomic<u32>> }
 pub fn Heard.new() -> Heard { Heard { n: std.sync.Atomic.new(0u64), v: [] } }
@@ -33,7 +33,7 @@ fn Bell.wait(b: Bell, mut round: u64, workers: u64) {
     while b.n.load(std.sync.Ordering.Acquire) < round {}
 }
 
-fn World.crew_up(mut w: World, workers: u64) { while w.crews.len() < workers { w.crews.push(Crew { found: [], pairs: [], presses: [], runs: [], joints: [] }) } }
+fn World.crew_up(mut w: World, workers: u64) { while w.crews.len() < workers { w.crews.push(Crew { found: [], pairs: [], presses: [], runs: [], joints: [], reins: [] }) } }
 @inline
 fn World.tick(mut w: World, i: u64, from: u64) -> u64 {
     let t = std.perf.now_ns()
@@ -66,10 +66,8 @@ pub fn World.step(mut w: World, dt: f32) {
     w.colour()
     t = w.tick(2, t)
     let h = dt / w.steps.to_f32()
-    std.mem.swap(mut crews[0].joints, mut w.joints)
     let bell = Bell { n: std.sync.Atomic.new(0u64) }
     crews[0].work(w, bell, 0, 1, h, dt)
-    std.mem.swap(mut crews[0].joints, mut w.joints)
     w.rebound()
     t = w.tick(3, t)
     let mass = std.mem.take(mut w.mass)
@@ -112,10 +110,8 @@ pub fn World.step_on(mut w: World, dt: f32, workers: u64) needs { std.tasks.Task
     w.colour()
     t = w.tick(2, t)
     let h = dt / w.steps.to_f32()
-    std.mem.swap(mut crews[0].joints, mut w.joints)
     let bell = Bell { n: std.sync.Atomic.new(0u64) }
     std.tasks.par_for_chunks_mut(mut crews, 1, |k, mut c| { c[0].work(w, bell, k, many, h, dt) })
-    std.mem.swap(mut crews[0].joints, mut w.joints)
     w.rebound()
     t = w.tick(3, t)
     let mass = std.mem.take(mut w.mass)
@@ -144,9 +140,8 @@ fn World.listen(mut w: World, heard: Heard) { for t in heard.all() { w.hear(t) }
 fn Crew.work(mut c: Crew, w: World, bell: Bell, k: u64, many: u64, h: f32, dt: f32) {
     let round: u64 = 0
     c.prepare(w, k, many, h)
-    if k == 0 { for j in 0..c.joints.len() { c.joints[j].ready(w, h) } }
+    c.hitch(w, k, many, h)
     bell.wait(mut round, many)
-    let tied = k == 0 && c.joints.len() > 0
     let (from, to) = (share(w.awake.len(), k, many), share(w.awake.len(), k + 1, many))
     for _ in 0..w.steps {
         for n in from..to {
@@ -154,33 +149,65 @@ fn Crew.work(mut c: Crew, w: World, bell: Bell, k: u64, many: u64, h: f32, dt: f
             w.flux[b].hurry(w.mass[b], w.pull, h)
         }
         bell.wait(mut round, many)
-        if tied { for j in 0..c.joints.len() { c.joints[j].warm(w) } }
-        if w.ties { bell.wait(mut round, many) }
+        for r in 0..c.reins.len() {
+            for j in c.reins[r][0]..c.reins[r][1] { c.joints[j.to_u64()].warm(w) }
+            bell.wait(mut round, many)
+        }
         for r in 0..c.runs.len() {
             for i in c.runs[r][0]..c.runs[r][1] { c.presses[i.to_u64()].warm(w.flux) }
             bell.wait(mut round, many)
         }
-        if tied { c.pull(w, h, true) }
-        if w.ties { bell.wait(mut round, many) }
+        for r in 0..c.reins.len() {
+            for j in c.reins[r][0]..c.reins[r][1] { c.joints[j.to_u64()].solve(w, h, true) }
+            bell.wait(mut round, many)
+        }
         for r in 0..c.runs.len() {
             for i in c.runs[r][0]..c.runs[r][1] { c.presses[i.to_u64()].solve(w.flux, 1.0 / h, true) }
             bell.wait(mut round, many)
         }
         for n in from..to { w.flux[w.awake[n].to_u64()].go(h, dt) }
         bell.wait(mut round, many)
-        if tied { c.pull(w, h, false) }
-        if w.ties { bell.wait(mut round, many) }
+        // there and back, so that a pull goes through a chain both ways
+        for s in 0..c.reins.len() {
+            let r = c.reins.len() - 1 - s
+            let (from, to) = (c.reins[r][0], c.reins[r][1])
+            for j in from..to { c.joints[(from + to - 1 - j).to_u64()].solve(w, h, false) }
+            bell.wait(mut round, many)
+        }
         for r in 0..c.runs.len() {
             for i in c.runs[r][0]..c.runs[r][1] { c.presses[i.to_u64()].solve(w.flux, 1.0 / h, false) }
             bell.wait(mut round, many)
         }
     }
     for i in 0..c.presses.len() { c.presses[i].keep(w.echoes) }
+    for j in c.joints { j.keep(w.strains.view_of()) }
 }
-/// All joints in turn, there and back, so that a pull goes through a chain both ways.
-fn Crew.pull(mut c: Crew, w: World, h: f32, pushes: bool) {
-    let many = c.joints.len()
-    for i in 0..many { c.joints[if pushes { i } else { many - 1 - i }].solve(w, h, pushes) }
+/// How many joints are best solved one after the other in the order they were made, which carries a pull along a chain at once. More are shared out by colour.
+const IN_TURN: u64 = 1024
+/// Takes its share of the joints, as copies that hold all it needs.
+fn Crew.hitch(mut c: Crew, w: World, k: u64, many: u64, h: f32) {
+    c.joints.clear()
+    c.reins.clear()
+    if !w.ties { return }
+    if w.joints.len() <= IN_TURN {
+        if k == 0 { for j in 0..w.joints.len() { c.take(w, j, h) } }
+        c.reins.push([0, c.joints.len().to_u32()])
+        return
+    }
+    for q in 0..w.knots.len() {
+        let n = w.knots[q].len()
+        if n == 0 { continue }
+        let from = c.joints.len().to_u32()
+        // the last is for those that found no colour
+        if q == LAST_COLOUR { if k == 0 { for j in w.knots[q] { c.take(w, j.to_u64(), h) } } } else { for i in share(n, k, many)..share(n, k + 1, many) { c.take(w, w.knots[q][i].to_u64(), h) } }
+        c.reins.push([from, c.joints.len().to_u32()])
+    }
+}
+fn Crew.take(mut c: Crew, w: World, j: u64, h: f32) {
+    if w.joints[j].broken { return }
+    let t = w.joints[j].clone()
+    t.ready(w, j, h)
+    if t.live { c.joints.push(move t) }
 }
 /// Packs its share of the contacts eight by eight, with all that stays the same during the step.
 fn Crew.prepare(mut c: Crew, w: World, k: u64, many: u64, h: f32) {
@@ -251,9 +278,6 @@ fn Mass.arrive(mut m: Mass, i: u32, w: World, heard: Heard, dt: f32) {
 }
 fn World.land(mut w: World, heard: Heard, dt: f32) {
     for i in heard.all() { w.follow(i.to_u64(), dt) }
-    if !w.ties { return }
-    for j in 0..w.joints.len() { if w.joints[j].broken && w.joints[j].live {
-        w.joints[j].live = false
-        w.bound.take(pair_key(w.joints[j].a, w.joints[j].b))
-    } }
+    if !w.tears { return }
+    for j in 0..w.joints.len() { if !w.joints[j].broken && w.strains[j].torn() { w.untie(j) } }
 }

@@ -60,7 +60,7 @@ pub fn Echo.get(e: Echo, k: u64) -> f32 { std.f32.from_bits(e.v[k].load(std.sync
 @inline(always)
 pub fn Echo.set(e: Echo, k: u64, x: f32) { e.v[k].store(x.to_bits(), std.sync.Ordering.Relaxed) }
 
-pub struct Mass { pub at: V3, pub turn: Turn, pub light: f32, pub ease: V3, pub bulk: [f32; 6], pub fall: f32, pub drag: f32, pub spin_drag: f32, pub reach: f32, pub quiet: f32, pub nap: u32, pub first: u32, pub alive: bool, pub hand: bool, pub joined: bool }
+pub struct Mass { pub at: V3, pub turn: Turn, pub light: f32, pub ease: V3, pub bulk: [f32; 6], pub fall: f32, pub drag: f32, pub spin_drag: f32, pub reach: f32, pub quiet: f32, pub nap: u32, pub first: u32, pub alive: bool, pub hand: bool, pub joined: bool, pub knots: u32 }
 /// One shape of a body. low, high: a box a little larger than it, that it may move about in before the tree must know.
 pub struct Part { pub body: u32, pub form: Form, pub at: V3, pub turn: Turn, pub half: V3, pub grip: f32, pub spring: f32, pub kin: u32, pub layer: u32, pub meets: u32, pub low: V3, pub high: V3, pub next: u32, pub leaf: u32, pub alive: bool }
 /// Two shapes near each other. on_a, on_b: up to four places, on each one's own body. out: from a to b, in a's space. slot: where it is among the active ones, NONE while it rests.
@@ -74,7 +74,7 @@ pub struct World {
     pub pull: V3, pub steps: u32, pub loud: f32, pub blows: Vec<Blow>, pub mass: Vec<Mass>, pub flux: Vec<Flux>, pub parts: Vec<Part>, pub touches: Vec<Touch>, pub awake: Vec<u32>, pub active: Vec<u32>
     pub joints: Vec<Tether>, pub groups: Vec<Nap>, pub count: u32, pub sleeps: bool, pub clock: [u64; 8]
     priv free_body: Vec<u32>, priv free_part: Vec<u32>, priv free_touch: Vec<u32>, priv free_nap: Vec<u32>, priv pairs: PairSet, priv bound: PairSet, priv still: Hedge, priv moving: Hedge, priv stirred: Vec<u32>
-    priv colours: Vec<Vec<u32>>, priv used: Vec<u32>, priv crews: Vec<Crew>, priv heard: Heard, pub ties: bool, pub echoes: Vec<Echo>, priv roots: Vec<u32>, pub springs: Vec<(u32, u32, f32)>
+    priv colours: Vec<Vec<u32>>, priv used: Vec<u32>, priv crews: Vec<Crew>, priv heard: Heard, pub ties: bool, pub strains: Vec<Strain>, priv knots: Vec<Vec<u32>>, pub tears: bool, pub echoes: Vec<Echo>, priv roots: Vec<u32>, pub springs: Vec<(u32, u32, f32)>
 }
 /// A group at rest: what wakes together.
 pub struct Nap { pub bodies: Vec<u32>, pub touches: Vec<u32> }
@@ -89,11 +89,11 @@ pub fn World.new() -> World {
     let w = World {
         pull: v3(0.0, -9.81, 0.0), steps: 4, loud: 1.0, blows: [], mass: [], flux: [], parts: [], touches: [], awake: [], active: [], joints: [], groups: [], count: 0, sleeps: true, clock: [0; 8]
         free_body: [], free_part: [], free_touch: [], free_nap: [], pairs: PairSet.new(), bound: PairSet.new(), still: Hedge.new(), moving: Hedge.new(), stirred: []
-        colours: [], used: [], crews: [], heard: Heard.new(), ties: false, echoes: [], roots: [], springs: []
+        colours: [], used: [], crews: [], heard: Heard.new(), ties: false, strains: [], knots: [], tears: true, echoes: [], roots: [], springs: []
     }
     for _ in 0..COLOURS { w.colours.push([]) }
     // number 0 is the world itself: it holds joints, and fills the places of eight that are left over
-    w.mass.push(Mass { at: v3(0.0, 0.0, 0.0), turn: NO_TURN, light: 0.0, ease: v3(0.0, 0.0, 0.0), bulk: [0.0; 6], fall: 0.0, drag: 0.0, spin_drag: 0.0, reach: 0.0, quiet: 0.0, nap: NONE, first: NONE, alive: true, hand: false, joined: false })
+    w.mass.push(Mass { at: v3(0.0, 0.0, 0.0), turn: NO_TURN, light: 0.0, ease: v3(0.0, 0.0, 0.0), bulk: [0.0; 6], fall: 0.0, drag: 0.0, spin_drag: 0.0, reach: 0.0, quiet: 0.0, nap: NONE, first: NONE, alive: true, hand: false, joined: false, knots: 0 })
     w.flux.push(Flux.new())
     w
 }
@@ -126,7 +126,7 @@ fn inertia(form: Form, h: V3) -> V3 {
 pub fn World.add(mut w: World, s: Solid) -> u32 {
     let light = if s.weight > 0.0 { 1.0 / s.weight } else { 0.0 }
     let i = inertia(s.form, s.half)
-    let m = Mass { at: s.at, turn: s.turn, light, ease: if light > 0.0 { v3(light / i.x, light / i.y, light / i.z) } else { v3(0.0, 0.0, 0.0) }, bulk: [0.0; 6], fall: s.fall, drag: s.drag, spin_drag: s.spin_drag, reach: 0.0, quiet: 0.0, nap: NONE, first: NONE, alive: true, hand: false, joined: false }
+    let m = Mass { at: s.at, turn: s.turn, light, ease: if light > 0.0 { v3(light / i.x, light / i.y, light / i.z) } else { v3(0.0, 0.0, 0.0) }, bulk: [0.0; 6], fall: s.fall, drag: s.drag, spin_drag: s.spin_drag, reach: 0.0, quiet: 0.0, nap: NONE, first: NONE, alive: true, hand: false, joined: false, knots: 0 }
     let b = w.free_body.pop() ?? w.mass.len().to_u32()
     if b.to_u64() == w.mass.len() {
         w.mass.push(m)

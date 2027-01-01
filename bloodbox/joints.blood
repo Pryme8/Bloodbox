@@ -8,7 +8,7 @@ pub enum Joins { Hold, Ball, Hinge, Rope }
 /// most: radians. force: up to how many newton metres it resists turning, or, with `drive`, how hard a hinge is made to turn at so many radians a second. breaks: how many newtons tear it, 0 for never.
 pub struct Tether {
     pub how: Joins, pub a: u32, pub b: u32, pub on_a: V3, pub on_b: V3, pub turn: Turn, pub way: V3, pub least: f32, pub most: f32, pub long: f32, pub drive: f32, pub force: f32, pub breaks: f32, pub broken: bool
-    pub live: bool, priv pull: V3, priv bend: V3, priv low: f32, priv high: f32, priv rub: V3
+    priv me: u32, priv live: bool, priv pull: V3, priv bend: V3, priv low: f32, priv high: f32, priv rub: V3
     priv ra: V3, priv rb: V3, priv gap: V3, priv axis: V3, priv angle: f32, priv off: V3, priv point: [f32; 6], priv bulk: [f32; 6], priv one: f32
 }
 
@@ -41,8 +41,10 @@ pub fn World.join(mut w: World, how: Joins, a: u32, b: u32, at: V3, way: V3) -> 
     w.ties = true
     w.joints.push(Tether {
         how, a, b, on_a: ia.rot(at.sub(p.at)), on_b: ib.rot(at.sub(q.at)), turn: ia.after(q.turn), way: if way.size() > 0.0 { ia.rot(way.unit()) } else { v3(0.0, 1.0, 0.0) }, least: -1.0e9, most: 1.0e9, long: 0.0, drive: 0.0, force: 0.0, breaks: 0.0, broken: false
-        live: false, pull: zero, bend: zero, low: 0.0, high: 0.0, rub: zero, ra: zero, rb: zero, gap: zero, axis: zero, angle: 0.0, off: zero, point: [0.0; 6], bulk: [0.0; 6], one: 0.0
+        me: 0, live: false, pull: zero, bend: zero, low: 0.0, high: 0.0, rub: zero, ra: zero, rb: zero, gap: zero, axis: zero, angle: 0.0, off: zero, point: [0.0; 6], bulk: [0.0; 6], one: 0.0
     })
+    w.strains.push(Strain.new())
+    w.knot((w.joints.len() - 1).to_u32())
     if a != 0 {
         let _ = w.bound.put(pair_key(a, b))
         w.mass[a.to_u64()].joined = true
@@ -53,10 +55,41 @@ pub fn World.join(mut w: World, how: Joins, a: u32, b: u32, at: V3, way: V3) -> 
     w.joints.len() - 1
 }
 pub fn pair_key(a: u32, b: u32) -> u64 { (std.num.min(a, b).to_u64() << 32) | std.num.max(a, b).to_u64() }
+/// Gives a joint a colour that none of its bodies' other joints has.
+fn World.knot(mut w: World, j: u32) {
+    while w.knots.len() <= LAST_COLOUR { w.knots.push([]) }
+    let (a, b) = (w.joints[j.to_u64()].a.to_u64(), w.joints[j.to_u64()].b.to_u64())
+    let c = ((if w.mass[a].light > 0.0 { w.mass[a].knots } else { 0 }) | (if w.mass[b].light > 0.0 { w.mass[b].knots } else { 0 })) ^ 0xffff_ffff
+    let q = std.num.min(c.trailing_zeros(), LAST_COLOUR.to_u32())
+    w.knots[q.to_u64()].push(j)
+    if q.to_u64() == LAST_COLOUR { return }
+    w.mass[a].knots = w.mass[a].knots | (1u32 << q)
+    w.mass[b].knots = w.mass[b].knots | (1u32 << q)
+}
+/// How hard a joint pulls, between one step and the next.
+pub struct Strain { priv v: [std.sync.Atomic<u32>; 12] }
+fn Strain.new() -> Strain { Strain { v: [nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought(), nought()] } }
+@inline
+fn Strain.get(s: Strain, k: u64) -> f32 { std.f32.from_bits(s.v[k].load(std.sync.Ordering.Relaxed)) }
+fn Strain.torn(s: Strain) -> bool { s.get(11) != 0.0 }
+fn Tether.keep(t: Tether, all: [Strain]) {
+    let p = [t.pull.x, t.pull.y, t.pull.z, t.bend.x, t.bend.y, t.bend.z, t.rub.x, t.rub.y, t.rub.z, t.low, t.high, if t.broken { 1.0f32 } else { 0.0 }]
+    for k in 0u64..12 { all[t.me.to_u64()].v[k].store(p[k].to_bits(), std.sync.Ordering.Relaxed) }
+}
+/// How many newtons a joint pulls with, as of the last step of dt seconds.
+pub fn World.strain(w: World, j: u64, dt: f32) -> f32 requires j < w.joints.len() {
+    (if w.joints[j].how == .Rope { w.strains[j].get(10) } else { v3(w.strains[j].get(0), w.strains[j].get(1), w.strains[j].get(2)).size() }) * w.steps.to_f32() / dt
+}
 /// Lets go.
 pub fn World.untie(mut w: World, j: u64) requires j < w.joints.len() {
     if w.joints[j].broken { return }
     w.joints[j].broken = true
+    for q in 0..w.knots.len() {
+        for i in 0..w.knots[q].len() { if w.knots[q][i] == j.to_u32() {
+            let _ = w.knots[q].swap_remove(i) ?? 0
+            break
+        } }
+    }
     let (a, b) = (w.joints[j].a, w.joints[j].b)
     w.bound.take(pair_key(a, b))
     w.wake(a)
@@ -128,7 +161,16 @@ priv fn cross_mass(ma: f32, ba: [f32; 6], ra: V3, mb: f32, bb: [f32; 6], rb: V3)
     m
 }
 /// Before the small steps: where it is, how far off, and what its bodies make of a push.
-pub fn Tether.ready(mut t: Tether, w: World, h: f32) {
+pub fn Tether.ready(mut t: Tether, w: World, me: u64, h: f32) {
+    t.me = me.to_u32()
+    {
+        let s = w.strains.view_of()[me..me + 1]
+        t.pull = v3(s[0].get(0), s[0].get(1), s[0].get(2))
+        t.bend = v3(s[0].get(3), s[0].get(4), s[0].get(5))
+        t.rub = v3(s[0].get(6), s[0].get(7), s[0].get(8))
+        t.low = s[0].get(9)
+        t.high = s[0].get(10)
+    }
     let (a, b) = (t.a.to_u64(), t.b.to_u64())
     let (ma, mb) = (w.mass[a].light, w.mass[b].light)
     let up = !t.broken && ((mb > 0.0 && w.mass[b].nap == NONE) || (ma > 0.0 && w.mass[a].nap == NONE))
@@ -267,13 +309,19 @@ pub fn Tether.solve(mut t: Tether, w: World, h: f32, pushes: bool) {
             let now = stopped(had, t.long - t.angle - went.dot(n), 0.0 - speed.dot(n), t.one, h, firm, pushes)
             t.high = now
             p = n.mul(had - now)
-            if t.breaks > 0.0 && now > t.breaks * h { t.broken = true }
+            if t.breaks > 0.0 && now > t.breaks * h {
+                t.broken = true
+                t.live = false
+            }
         } else {
             let c = t.gap.add(went)
             let s = c.size() * rate
             p = times(t.point, speed.add(c.mul(if s > 8.0 { rate * 8.0 / s } else { rate }))).mul(0.0 - scale).sub(t.pull.mul(ease))
             t.pull = t.pull.add(p)
-            if t.breaks > 0.0 && t.pull.size() > t.breaks * h { t.broken = true }
+            if t.breaks > 0.0 && t.pull.size() > t.breaks * h {
+                t.broken = true
+                t.live = false
+            }
         }
         w.kick(a, p.mul(-1.0), ra)
         w.kick(b, p, rb)

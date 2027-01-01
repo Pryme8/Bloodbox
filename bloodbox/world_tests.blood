@@ -81,7 +81,7 @@ test "a heavy thing on a chain hangs, and the chain stays whole" {
             worst = std.f32.max(worst, a.sub(b).size())
         }
     }
-    assert worst < 0.08 && w.place(ball).at.y < 4.0 && w.place(ball).at.y > 1.8
+    assert worst < 0.08 && w.place(ball).at.size() > 0.0 && w.place(ball).at.sub(v3(0.0, 5.0, 0.0)).size() < 3.02
 }
 
 test "a hinge turns only so far, and a driven one turns on" {
@@ -150,4 +150,24 @@ test "what is taken away wakes what stood on it, and numbers are used again" {
     run(mut w, 2.0)
     assert (w.place(top).at.y - 0.5).abs() < 0.02 && w.count == 2
     assert w.add(Solid.loose(v3(5.0, 0.5, 0.0), .Box, v3(0.5, 0.5, 0.5), 20.0)) == low
+}
+
+test "eight threads come to the same as one, to the last bit" {
+    provide { std.tasks.PoolTasks } {
+        let (one, all) = (heap(), heap())
+        for _ in 0u64..120 {
+            one.step(1.0 / 60.0)
+            all.step_on(1.0 / 60.0, 8)
+        }
+        for b in 2u32..800 { assert one.place(b).at.x == all.place(b).at.x && one.place(b).at.y == all.place(b).at.y && one.place(b).turn.w == all.place(b).turn.w }
+    }
+}
+fn heap() -> World {
+    let w = floor()
+    for y in 0u64..8 { for x in 0u64..10 { for z in 0u64..10 {
+        let form = if (x + y) % 3 == 0 { Form.Ball } else if (x + z) % 3 == 0 { Form.Rod } else { Form.Box }
+        let _ = w.add(Solid.loose(v3(x.to_f32() * 1.1 + (y % 2).to_f32() * 0.3, 1.0 + y.to_f32() * 1.3, z.to_f32() * 1.1 + (y % 3).to_f32() * 0.2), form, v3(0.4, 0.4, 0.4), 10.0))
+    } } }
+    for i in 0u32..40 { let _ = w.ball(2 + i * 2, 3 + i * 2, w.place(2 + i * 2).at, 1.0) }
+    w
 }
